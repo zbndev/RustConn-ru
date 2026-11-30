@@ -2,6 +2,7 @@
 """Prepare a local RustConnRu merge without committing or running a build."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -181,7 +182,7 @@ def po_entries(data):
     return header, entries, obsolete
 
 
-def catalog_seed(path, stages, active):
+def catalog_seed(path, stages, active, prefer_upstream=()):
     base, fork, upstream = (po_entries(git("cat-file", "blob", stages[i][1])) for i in (1, 2, 3))
     header, merged, obsolete = upstream
     base_entries, fork_entries = base[1], fork[1]
@@ -197,6 +198,8 @@ def catalog_seed(path, stages, active):
         elif ours != original:
             if theirs == original and ours is not None:
                 merged[key] = fork_entries[key]
+            elif key in prefer_upstream and theirs and not theirs[1] and theirs[0][0] != b'msgstr ""':
+                print(f"{path}: accepted upstream for {os.fsdecode(key[0])}")
             else:
                 conflicts.append(os.fsdecode(b" ".join(key)))
     if conflicts:
@@ -205,7 +208,8 @@ def catalog_seed(path, stages, active):
     return b"\n\n".join([header, *(block for _, block in merged.values()), *obsolete]) + b"\n"
 
 
-def catalogs():
+def catalogs(msgids):
+    prefer_upstream = {(f"msgid {json.dumps(msgid, ensure_ascii=False)}".encode(),) for msgid in msgids}
     ref("MERGE_HEAD")
     unresolved = index_entries("--unmerged")
     manual = [p for p, stages in unresolved.items() if not ordinary_catalog_conflict(p, stages)]
@@ -237,7 +241,7 @@ def catalogs():
         divergent = []
         for path in locales:
             if path in unresolved:
-                data = catalog_seed(path, paths[path], active)
+                data = catalog_seed(path, paths[path], active, prefer_upstream)
                 if data is None:
                     divergent.append(path)
                     continue
@@ -263,12 +267,16 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("plan", "prepare"):
         commands.add_parser(name).add_argument("tag", help="upstream release tag vX.Y.Z")
-    commands.add_parser("catalogs", help="regenerate gettext after reviewing the merged sources and extractor")
+    catalog_parser = commands.add_parser("catalogs", help="regenerate gettext after reviewing the merged sources and extractor")
+    catalog_parser.add_argument(
+        "--prefer-upstream-msgid", action="append", default=[], metavar="MSGID",
+        help="accept the reviewed upstream translation of this exact uncontextualized message if it conflicts",
+    )
     args = parser.parse_args()
     try:
         os.chdir(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
         if args.command == "catalogs":
-            catalogs()
+            catalogs(args.prefer_upstream_msgid)
             return 0
         if not re.fullmatch(f"v{VERSION}", args.tag):
             raise SyncError("Expected an upstream tag vX.Y.Z")

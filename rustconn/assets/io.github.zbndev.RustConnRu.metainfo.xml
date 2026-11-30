@@ -115,6 +115,62 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.26.8" date="2026-11-30">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.26.8</url>
+      <description>
+        <p>Version 0.26.8 - session toolbar position, right-click menu, password file cleanup:</p>
+        <ul>
+          <li>The compacted session toolbar handle can sit in any top or bottom corner or centre (contributed by @asgitcode-tech).</li>
+          <li>A terminal setting makes right-click always show the menu, even while the running program captures the mouse (contributed by @asgitcode-tech).</li>
+          <li>Password files left by a killed or crashed run are removed at the next start.</li>
+          <li>rustconn-cli moves stored passwords along when a connection or group is renamed or moved, including to another KeePass database.</li>
+          <li>The session toolbar's Paste button no longer pastes again on the next Enter (contributed by @asgitcode-tech).</li>
+          <li>Error toasts stay 10 seconds, saving large connection lists is much faster, and a save no longer reloads every connection file.</li>
+          <li>Text Save, Create and Export buttons in the group, smart-folder and export dialogs, and a narrower Edit Group dialog.</li>
+          <li>The remote file editor's size limit can be raised, rustconn-cli test names why a jump host stopped it, and a drop into a collapsed group shows where the item went.</li>
+          <li>Dependencies updated.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.26.7" date="2026-11-29">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.26.7</url>
+      <description>
+        <p>Version 0.26.7 - jump host choice per group:</p>
+        <ul>
+          <li>A group decides whether its connections are offered as jump hosts, and rustconn-cli group create and edit accept --offer-as-jump-host.</li>
+          <li>Group Sync keeps each connection's Offer as Jump Host switch and the group's choice.</li>
+          <li>Dependencies updated.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.26.6" date="2026-11-28">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.26.6</url>
+      <description>
+        <p>Version 0.26.6 - tab menus in detached windows, snippet sorting, jump host lists:</p>
+        <ul>
+          <li>Tabs in a tabbed window have a right-click menu with rename, activity monitor, save output, theme, script recording and sharing.</li>
+          <li>Serial connections can choose what the Backspace and Delete keys send.</li>
+          <li>The snippets list is sorted by name by default and can be sorted by date created or modified.</li>
+          <li>Jump Host lists show each connection's group, and a connection can opt out of them.</li>
+          <li>Automatic sudo and su passwords work on non-English systems, and drag-and-drop in the sidebar is easier to aim.</li>
+          <li>Dependencies updated.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.26.5" date="2026-11-27">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.26.5</url>
+      <description>
+        <p>Version 0.26.5 - View Only sessions, terminal links, CLI improvements:</p>
+        <ul>
+          <li>A View Only toggle in embedded VNC and RDP sessions blocks your own input, and the tab shows it.</li>
+          <li>Ctrl+click opens web links printed in terminals.</li>
+          <li>Session tabs show the connection's custom icon.</li>
+          <li>External TigerVNC viewers receive the stored password, and a wrong RDP password asks again.</li>
+          <li>Telnet auto-fill sends the password when the server echoes the username.</li>
+          <li>rustconn-cli gains Kubernetes settings, export by group or tag, and jump host aware connection tests.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.26.4" date="2026-11-25">
       <url>https://github.com/totoshko88/RustConn/releases/tag/v0.26.4</url>
       <description>

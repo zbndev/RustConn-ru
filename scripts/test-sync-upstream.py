@@ -50,6 +50,13 @@ class CatalogMergeTest(unittest.TestCase):
                 rejected = HELPER["catalog_seed"]("po/en.po", stages, active | newly_active)
             self.assertIsNone(rejected)
             self.assertIn('msgid "Old"', report.getvalue())
+            with redirect_stdout(report):
+                accepted = HELPER["catalog_seed"](
+                    "po/en.po", stages, active | newly_active, newly_active,
+                )
+            entries = HELPER["po_entries"](accepted)[1]
+            self.assertIn(b'msgstr "Upstream wording"', entries[(b'msgid "Old"',)][1])
+            self.assertIn(b'msgstr "About RustConnRu"', entries[(b'msgid "About"',)][1])
 
 
 if __name__ == "__main__":

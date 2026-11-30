@@ -6,7 +6,7 @@
 #
 
 Name:           rustconn
-Version:        0.26.4
+Version:        0.26.8
 Release:        0
 # rpmlint caps Summary at 79 characters (summary-too-long, badness 200); the
 # protocol list belongs in %%description, which has room for all of it. Kept in
@@ -396,6 +396,28 @@ done
 %{_datadir}/icons/hicolor/*/apps/io.github.zbndev.RustConnRu.*
 
 %changelog
+* Mon Nov 30 2026 Anton Isaiev <totoshko88@gmail.com> - 0.26.8-0
+- Version bump to 0.26.8
+- Added: Session toolbar position setting for the compacted toolbar handle (PR #468); Right-click always shows the menu setting for terminals whose program captures the mouse (PR #475); both contributed by @asgitcode-tech
+- Fixed: password files left by a killed or crashed run are removed at the next start; rustconn-cli moves a stored password, and a group's own KeePass password, on a rename or group change, and copies a KeePass entry to the new .kdbx when the database changes; the session toolbar's Paste button no longer pastes again on the next Enter (PR #467, @asgitcode-tech)
+- Changed: error toasts stay 10 seconds; saving a large connection list is about 19 times faster, and a save no longer re-reads every connection file; Save, Create and Export are text buttons in the group, smart-folder and export dialogs; the Edit Group dialog can be narrower; RUSTCONN_REMOTE_EDIT_MAX_BYTES raises the remote file editor limit; rustconn-cli test reports a skip_kind for jump host skips; a drop into a collapsed group shows a toast; the unused rustconn-core LazyGroupLoader and SelectionState are removed
+- Internal: one place decides whether an ended session reconnects; start-up file sweeps run on a background thread; a weekly RUSTSEC-2023-0071 review check; CI and verify.sh fail on a new duplicate dependency; fix_all_po.py reads po/
+- Dependencies: sha2 0.11.2 -> 0.11.3
+* Sun Nov 29 2026 Anton Isaiev <totoshko88@gmail.com> - 0.26.7-0
+- Version bump to 0.26.7
+- Added: a group decides whether its connections are offered as jump hosts (Inherit, Offer or Don't offer), with rustconn-cli group create and edit --offer-as-jump-host (#465)
+- Fixed: Group Sync carries the Offer as Jump Host switch and the group's choice, so imported connections keep their opt-out (#465)
+- Dependencies: curve25519-dalek 5.0.0 -> 5.1.0, gettext-sys 0.27.0 -> 0.27.1, ipnet 2.12.2 -> 2.12.3, zune-core 0.5.3 -> 0.5.4
+* Sat Nov 28 2026 Anton Isaiev <totoshko88@gmail.com> - 0.26.6-0
+- Version bump to 0.26.6
+- Added: right-click menu on the tabs of a tabbed window (#460); Backspace and Delete key choice for Serial connections (#464); sort order for the snippets list, stable by default (#466); group names in Jump Host lists and an Offer as Jump Host switch on SSH connections (#465)
+- Fixed: automatic sudo and su passwords are answered on non-English systems, but never for an unrelated [sudo] line; Belarusian password-change prompts are left alone; sidebar drag-and-drop zones are larger and steadier, and a drop leaves no highlight or selection behind
+- Dependencies: arrayvec 0.7.8 -> 0.7.9, cc 1.11.3 -> 1.12.0, find-msvc-tools 0.1.15 -> 0.1.16, zip 9.8.2 -> 9.9.0
+* Fri Nov 27 2026 Anton Isaiev <totoshko88@gmail.com> - 0.26.5-0
+- Version bump to 0.26.5
+- Added: View Only toggle in the embedded VNC and RDP toolbars (#450, #454) with a tab marker, and one Rename Tab for local-shell and connection tabs (#455); Ctrl+click opens links in terminals (#458), asking before an OSC 8 link whose target differs; rustconn-cli Kubernetes flags for add and update, run-script --accept-new-host-keys, export --group and --tag, duplicate --name and a positional connection for tag add/remove
+- Fixed: session tabs show the connection's custom icon (#453); run-script finds KeePass passwords; Telnet auto-fill sends the password when the server echoes the username; a wrong RDP password asks again instead of opening FreeRDP, and legacy-only RDP security is explained; external TigerVNC viewers get the stored password; SFTP via mc adds unencrypted legacy PEM and PKCS#8 keys; no Gtk-CRITICAL lines when an editor opens; rustconn-cli show prints every protocol setting, update can turn switches off, add --from-file accepts hand-written entries, test follows jump hosts and reports skips, and Web and Zero Trust ports are correct
+- Dependencies: ksni 0.3.7 -> 0.3.8, sha2 0.11.1 -> 0.11.2, zerocopy 0.8.65 -> 0.8.66; des 0.9.0 now a direct dependency
 * Wed Nov 25 2026 Anton Isaiev <totoshko88@gmail.com> - 0.26.4-0
 - Version bump to 0.26.4
 - Added: Remmina SSH tunnels import as a linked Jump Host (#449, #450); eleven SecureCRT-inspired script examples (TDR, guarded erase, command capture, BGP peers, OUI lookup, guarded write scripts) with the caption and oui verbs; rustconn-cli report with 17 further report kinds

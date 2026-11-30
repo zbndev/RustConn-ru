@@ -1,6 +1,6 @@
 # RustConn User Guide
 
-**Version 0.26.4** | GTK4/libadwaita Connection Manager for Linux
+**Version 0.26.8** | GTK4/libadwaita Connection Manager for Linux
 
 RustConn is a modern connection manager designed for Linux with Wayland-first approach. It supports SSH, RDP, VNC, SPICE, MOSH, SFTP, Telnet, Serial, Kubernetes, Web protocols and Zero Trust integrations through a native GTK4/libadwaita interface.
 
@@ -413,7 +413,10 @@ Three notes on scope:
 > **Tip:** The *Jump Host* dropdown (and the Web "Tunnel Through SSH" picker) is
 > type-to-search. With a long connection list, open it and start typing part of a
 > name or host to filter down to the one you want instead of scrolling.
-
+#### Choosing a jump host from a long list
+Every Jump Host picker (the connection editor, the group editor, Settings → Network, the new-connection wizard and the tunnel builder) lists the same entries: SSH connections only, each written as `Group › Subgroup › name (host)`, ordered by group and then name, with connections that sit in no group first. The group is part of the text the dropdown searches, so typing a group name narrows the list to its connections. A very long entry leaves out the middle of its group path (`Prod › … › Rack-14 › name (host)`) before anything else, so the name and the host stay readable and searchable.
+To keep the list short, open the connection you do not want offered, go to **General** and turn off **Offer as Jump Host** (shown for SSH connections only). It stays in the sidebar and everywhere else; it only disappears from the pickers. Connections that already use it as a jump host keep working, and still show it in their own picker, so opening and saving them does not clear the setting. Turn the switch back on to list it again.
+To decide for a whole group, open the group, go to **SSH** and set **Offer as Jump Host** to **Don't offer** (or **Offer**); **Inherit**, the default, takes the choice of the parent group, and a group no ancestor decides for offers its connections. The nearest group that sets a choice wins, so a *Bastions* subgroup set to **Offer** stays listed inside a *Prod* group set to **Don't offer**. A connection whose own switch is off stays out of the pickers whatever its groups say, and a gateway something already uses stays listed in its picker, as above. The row sits outside the **SSH Settings** switch, so turning SSH Settings off does not reset it. From the CLI: `rustconn-cli group edit Prod --offer-as-jump-host false` (`true`, `false` or `inherit`).
 #### QUIC (quicssh) ProxyCommand preset
 
 The SSH page's **ProxyCommand** row carries a small QUIC button in its suffix. Clicking it fills the field with the quicssh preset — nothing more. It is a convenience preset, not a new protocol: the connection stays a plain SSH connection with a user-visible ProxyCommand, so jump hosts, exports, vault keys, connection testing and reconnect all behave exactly as they would for any other proxy command.
@@ -888,7 +891,7 @@ Protocol-specific options are configured in the connection dialog's protocol tab
 | MOSH | Predict mode (Adaptive/Always/Never), SSH port, UDP port range, server binary path, backspace/delete key behavior, custom arguments |
 | Telnet | Custom arguments, backspace key behavior, delete key behavior |
 | WinRM | Use HTTPS, custom arguments |
-| Serial | Device path, baud rate, data bits, stop bits, parity, flow control, custom picocom arguments |
+| Serial | Device path, baud rate, data bits, stop bits, parity, flow control, custom picocom arguments, backspace/delete key behavior |
 | Kubernetes | Kubeconfig path, context, namespace, pod, container, shell, busybox mode, busybox image, custom kubectl arguments |
 | ZeroTrust | Provider-specific (AWS SSM, GCP IAP, Azure Bastion, Azure SSH, OCI Bastion, Cloudflare Access, Teleport, Tailscale SSH, HashiCorp Boundary, Hoop.dev, Generic Command), custom CLI arguments |
 | Web | URL, browser mode (Embedded/System/Custom), credential autofill, JavaScript toggle, accept invalid TLS certs, zoom level, tunnel through an SSH connection (embedded, SOCKS) |
@@ -974,7 +977,7 @@ Network appliances and older Unix systems often disagree with the code RustConn 
 
 The setting belongs to the terminal, not to the `ssh` command, so it takes effect from the next connect onwards without changing the arguments RustConn passes to SSH. It then stays in force for the life of the session: reconnecting in place keeps it, and so does saving Settings → Terminal, which reinstalls the global key bindings over open terminals and used to drop the per-connection choice back to Automatic. Existing connections keep the previous behavior — Automatic.
 
-Telnet and MOSH have the same **Keyboard** group in their own protocol tabs, since all three draw into the same terminal widget. SFTP does not: an SFTP connection opens a file manager or `mc` rather than a terminal, so there is nothing for the setting to apply to. An SFTP connection created from a converted SSH connection keeps whatever value it had stored, it is simply not shown or used.
+Telnet, MOSH and Serial have the same **Keyboard** group in their own protocol tabs, since all of them draw into the same terminal widget. SFTP does not: an SFTP connection opens a file manager or `mc` rather than a terminal, so there is nothing for the setting to apply to. An SFTP connection created from a converted SSH connection keeps whatever value it had stored, it is simply not shown or used.
 
 #### Custom Options
 
@@ -1269,6 +1272,8 @@ The embedded RDP session provides a floating toolbar with actions like Copy, Pas
 - **Touch** — tap the arrow indicator to toggle the toolbar
 
 The toolbar is fully transparent and pass-through when hidden — it does not block interaction with the remote desktop or window controls. In narrow panels (split view or small windows), secondary actions collapse into an overflow "⋯" menu while Fit Resolution and Ctrl+Alt+Del stay directly visible.
+
+**View Only** — a **View Only** toggle on the toolbar (and the equivalent embedded VNC toolbar) switches your own input off for the running session so you can observe without touching it. While on, it blocks the keyboard, mouse and wheel, Paste and Ctrl+Alt+Del, RDP Autotype / Quick Actions / Scripts, the outbound clipboard and file drag-and-drop, and pauses the mouse jiggler; the input buttons dim to show the state, and held keys and mouse buttons are released as it turns on. Inbound clipboard sync still flows in, so the session keeps mirroring the remote. The toggle is per session — a new connection starts with it off — and it is never written back to the connection.
 
 **Turning the toolbar off completely:** switch off **Session Toolbar** in the connection dialog's Features section. The toolbar and its arrow indicator are then absent for that connection — there is nothing left to reveal and nothing to hit by accident, which matters when the window behind the session has controls of its own near the top edge. In a split pane the panel's own corner buttons are suppressed for that session too (see [Split View](#split-view)).
 
@@ -1930,6 +1935,7 @@ Connect to serial devices (routers, switches, embedded boards) via `picocom`.
 | Stop Bits | 1, 2 | 1 |
 | Parity | None, Odd, Even | None |
 | Flow Control | None, Hardware (RTS/CTS), Software (XON/XOFF) | None |
+| Backspace sends / Delete sends | Automatic, Backspace (^H), Delete (^?) — see [Backspace and Delete Behavior](#backspace-and-delete-behavior) | Automatic |
 
 **Device Access (Linux):**
 Serial devices require `dialout` group membership:
@@ -2448,6 +2454,7 @@ A session can be moved out of the main window into a window of its own — usefu
 - **Detach** — Right-click a tab → **Move to New Window**, or press **Ctrl+Shift+M**. The tab leaves the main window and the session appears in its own window, focused and ready for input. You can also detach straight from the **sidebar**: right-click the connection → **Move to New Window**. From the sidebar this works even on a session that is currently in a split pane or sitting in a background tab — a split pane is popped out of the split first and then moved to its own window, in one step.
 - **Attach** — Click the restore button in the detached window's header bar (**Move to Main Window**), or press **Ctrl+Shift+M** again while that window has focus. The session returns to a tab with the same title, icon, tab group, and color it had before, and the now-empty window closes.
 - **Drag a tab** — Drag a tab out of the tab bar and drop it where no RustConn window is: a new window opens with that session in a tab. Drop it anywhere on another RustConn window — its tab bar, its title or its content — to move it there: at the place you drop it on the tab bar, last otherwise. This works from the main window to a tabbed window (one opened this way, or a [cluster opened in its own window](#clusters)), back to the main window, and between two tabbed windows, also with the only tab of a window, whose window then closes. The session is handed over as with **Move to New Window**, so nothing reconnects. A tab dropped into a window with **Tab Broadcast** on turns that broadcast off. A tab that cannot leave the main window (a split tab, an external viewer) stays where it was and the reason is shown. If you let go of a tab by mistake outside every window, drag it back from the new window.
+- **Tab menu in a tabbed window** — Right-click a tab in a tabbed window (one opened by dragging a tab out, or a [cluster opened in its own window](#clusters)) for a short form of the main window's tab menu: **Rename Tab…**, **Activity Monitor ▸**, **Duplicate Tab**, and for a terminal tab also **Save Output…**, **Terminal Theme…**, **Record Script…** (or **Stop Script Recording**) and **Share Session (read-only)** (or **Stop Sharing**), as in [#460](https://github.com/totoshko88/RustConn/issues/460). Every item acts on the tab you right-clicked, not on the selected one. **Duplicate Tab** opens the new session in the main window, which is brought to the front. Pinning, tab groups, tab broadcast, splits and the close variants belong to the main window's tab list and are not offered here.
 - **Choose a monitor** — With two or more monitors connected, the tab menu also offers one **Move to New Window on Monitor N** item per monitor (for example "Monitor 2 (DP-1)"), listed flat below **Move to New Window**, not in a submenu. The window opens fullscreen on the chosen monitor, because Wayland does not let an application place a window at specific coordinates, and a toast tells you to press **F11** to leave fullscreen. With a single monitor these items are not shown.
 
 **Supported sessions:** everything RustConn renders itself — terminal sessions (SSH, Local Shell, Telnet, Serial, Kubernetes, MOSH, Zero Trust, and SFTP in mc mode) plus embedded RDP, embedded VNC, and embedded Web.
@@ -3467,7 +3474,7 @@ curl -s -k "https://proxmox:8006/api2/json/nodes/pve/qemu" -H "Authorization: PV
 
 ### Custom Icons
 
-Set custom emoji or GTK icon names on connections and groups to visually distinguish them in the sidebar.
+Set custom emoji or GTK icon names on connections and groups to visually distinguish them in the sidebar. The same mark also appears on the connection's session tabs in the tab bar — the glyph is drawn as text, the icon name is resolved through the active theme in full colour, and a connection without an icon (or with one the theme lacks) keeps its protocol icon. Editing the connection's icon updates its open tabs as well.
 
 **Supported Icon Types:**
 
@@ -3578,8 +3585,7 @@ pg_dump -h ${host} -U ${user} -d ${database} > /tmp/${database}_backup.sql
 
 **Variable Features:** Each variable can have a Name, Description (shown as hint), and Default Value (pre-filled when executing).
 
-**Manage Snippets:** Menu → Tools → **Snippets...** (or `rustconn-cli snippet list`)
-
+**Manage Snippets:** Menu → Tools → **Snippets...** (or `rustconn-cli snippet list`). The list is ordered by name, A to Z, ignoring case. The drop-down next to the search field changes the order to **Date created** or **Date modified**, newest first; snippets with the same date fall back to name order. The search text and the chosen order are kept when you add, edit or delete a snippet. The choice lasts while the window is open and starts on **Name** next time. The terminal's right-click menu, the picker and `rustconn-cli snippet list` use the name order.
 **Execute Snippet:** running a snippet is always started from the thing you want it to run *on*, never from the app menu. The menu belongs to the main window, so an entry there would fire against whatever session happened to be current — not necessarily the one you are looking at, and not a detached session window at all. Pick whichever of these matches what you have in front of you:
 
 1. **Right-click inside the terminal** — up to five snippets appear inline for one-click use; beyond that the list becomes **Execute Snippet…**, which opens the picker
@@ -3774,7 +3780,7 @@ The transfer uses the connection's own SSH settings: key file, jump host chain (
 
 - Key or agent authentication only (`BatchMode=yes`). A password is never put on a command line or in a batch file, and the tool never asks for one.
 - Host, user name and jump host entries that start with `-` or contain spaces or control characters are refused, so an imported connection cannot pass options to `sftp`.
-- Files larger than 16 MiB are refused on download and on upload.
+- Files larger than 16 MiB are refused on download and on upload. Set `RUSTCONN_REMOTE_EDIT_MAX_BYTES` (bytes, between 1 MiB and 256 MiB) before starting RustConn to change the limit; the whole file is held in memory, and one transfer still ends after 120 seconds.
 - Hosts without an SFTP subsystem (OpenWrt/Dropbear) fall back to legacy `scp -O`, but only when the server says it has no SFTP subsystem. A missing file or a refused login shows its own error. On the `scp` path the remote path may contain only letters, digits and `. _ / @ : + = , % -`; other paths are refused with an explanation.
 - Cisco IOS and other devices with neither `sftp` nor `scp` are not supported.
 - The temporary copy is private to you (mode 0600) and has a plain file name; the remote file name is not used as typed.
@@ -4189,7 +4195,13 @@ The settings dialog uses `adw::PreferencesDialog` with built-in search. Settings
 
 ### Terminal page
 
-**Terminal group:** Font (family and size), Scrollback (history buffer lines, keep on reconnect, show scrollbar), Color Theme (Dark, Light, Solarized, Monokai, Dracula, plus user-created custom themes), Cursor (shape and blink mode), Behavior (scroll on output/keystroke, hyperlinks, mouse autohide, bell, SFTP via mc, copy on select, right-click pastes, Option as Meta key (macOS), confirm multi-line paste, remote clipboard (OSC 52), close tab on clean exit).
+**Terminal group:** Font (family and size), Scrollback (history buffer lines, keep on reconnect, show scrollbar), Color Theme (Dark, Light, Solarized, Monokai, Dracula, plus user-created custom themes), Cursor (shape and blink mode), Behavior (scroll on output/keystroke, hyperlinks (see **Opening links** below), mouse autohide, bell, SFTP via mc, copy on select, right-click pastes, Option as Meta key (macOS), confirm multi-line paste, remote clipboard (OSC 52), close tab on clean exit).
+
+**Opening links:** With **Allow hyperlinks** on, a printed `http` or `https` URL underlines on hover, and **Ctrl+click** (⌘+click on macOS, where Ctrl+click works too) opens it in your default browser. This works in tabs, split panes and detached windows; the read-only playback of a recording does not open links. Only `http` and `https` links with a host open. Other schemes (`ftp:`, `ssh:`, `file:`, `javascript:`, …), links with a user name or password before the host, and links with a backslash are refused, and a notification says so. Sentence punctuation right after a URL (`https://example.com/page).`) is left out. Filesystem paths do not open: a path printed by an SSH, Telnet, serial or Kubernetes session names a file on the remote machine, not on yours. Turning **Allow hyperlinks** off removes the underline and the click handling from open sessions too.
+
+OSC 8 hyperlinks (clickable text that a program prints with a separate target, such as `ls --hyperlink` or `gcc` diagnostics) show their target as a tooltip on hover. When the target is not the URL printed under the pointer, for example a link labelled "Docs", Ctrl+click first shows an **Open link?** dialog with the full target, and the link opens only after you choose **Open**. The remote side chooses both the label and the target, so read the target before you open it.
+
+In a program that uses the mouse itself (mc, vim with `mouse=a`, tmux with `mouse on`, htop), a Ctrl+click on link text opens the link and is not passed to the program. Clicks anywhere else still reach the program, and Shift+drag still selects text as in any VTE terminal.
 
 **Confirm multi-line paste:** When enabled (the default), pasting clipboard text that spans more than one line first shows a preview and asks you to confirm before it reaches the shell — a guard against pastejacking, where a page or program sneaks a command onto your clipboard so the next paste runs it. Turn it off to paste multi-line text immediately without the prompt.
 
