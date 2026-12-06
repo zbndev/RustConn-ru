@@ -12,6 +12,7 @@ impl MainWindow {
 
         // Apply expanded state after populating
         self.sidebar.apply_expanded_groups(&expanded_groups);
+        rustconn_core::tracing::perf::startup_phase("sidebar-populated");
     }
 
     /// Updates the password vault button status in the sidebar based on current settings
@@ -79,6 +80,11 @@ impl MainWindow {
         let store = sidebar.store();
         store.remove_all();
 
+        // The rows are built first and handed to the store in one `splice`:
+        // each `append` emits its own `items-changed`, and every one of those
+        // runs the tree model, the selection model and the empty-state hook.
+        let mut items: Vec<ConnectionItem> = Vec::new();
+
         let state_ref = state.borrow();
 
         // Get connections and groups for search. `list_connections()` already
@@ -107,8 +113,7 @@ impl MainWindow {
                 if !types::protocol_matches_filter(&protocol, &protocol_names) {
                     continue;
                 }
-                let item = sorting::build_connection_item(sidebar, conn, false);
-                store.append(&item);
+                items.push(sorting::build_connection_item(sidebar, conn, false));
             }
         } else {
             // Use cached search engine from sidebar (avoids per-keystroke allocation
@@ -140,10 +145,14 @@ impl MainWindow {
                     // Same builder as the tree rows, so the context menu sees the
                     // real state. `result.score` already orders the rows; the name
                     // stays untouched so Rename and Delete never see a prefix.
-                    let item = sorting::build_connection_item(sidebar, conn, false);
-                    store.append(&item);
+                    items.push(sorting::build_connection_item(sidebar, conn, false));
                 }
             }
+        }
+
+        // An empty result adds nothing: the store is already empty.
+        if !items.is_empty() {
+            store.splice(0, 0, &items);
         }
     }
 

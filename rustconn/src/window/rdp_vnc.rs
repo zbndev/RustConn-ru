@@ -550,6 +550,9 @@ fn start_embedded_rdp_session(
     // ran with audio disabled (issue #245).
     embedded_config = embedded_config.with_audio_mode(rdp_config.effective_audio_mode());
     embedded_config = embedded_config.with_server_os(rdp_config.server_os);
+    // Start in the saved View Only mode (input gated, toolbar toggle on,
+    // tab marked with the eye).
+    embedded_config = embedded_config.with_view_only(rdp_config.view_only);
 
     // Pass keyboard layout override if configured
     embedded_config.keyboard_layout = rdp_config.keyboard_layout;
@@ -717,13 +720,6 @@ fn start_embedded_rdp_session(
             sidebar_for_state.update_connection_status(&connection_id.to_string(), "failed");
         }
         crate::embedded_rdp::RdpConnectionState::Connecting => {}
-    });
-
-    // Mirror the View Only toggle onto the tab (eye marker) for as long as it
-    // lasts. Not written to the connection, so it is dropped on the next start.
-    let notebook_for_view_only = notebook.clone();
-    embedded_widget.connect_view_only_changed(move |view_only| {
-        notebook_for_view_only.set_view_only_marker(session_id, view_only);
     });
 
     // Connect error callback — shows specific error message as toast
@@ -1763,14 +1759,6 @@ fn start_vnc_session_internal(
             if let Err(e) = widget_for_reconnect.reconnect() {
                 tracing::error!(%e, "VNC reconnect failed");
             }
-        });
-
-        // Mirror the View Only toggle onto the tab (eye marker) for as long as it
-        // lasts. Not written to the connection, so it is dropped on the next
-        // start — the same way the toolbar toggle itself is.
-        let notebook_for_view_only = notebook.clone();
-        vnc_widget.connect_view_only_changed(move |view_only| {
-            notebook_for_view_only.set_view_only_marker(session_id, view_only);
         });
 
         // Initiate connection with VNC config

@@ -1,4 +1,4 @@
-# Building and Releasing RustConn on macOS
+# Building RustConnRu on macOS
 
 ## Prerequisites
 
@@ -20,14 +20,14 @@ pkg-config --modversion libadwaita-1
 pkg-config --modversion vte-2.91-gtk4
 ```
 
-Homebrew currently provides libadwaita 1.8 or newer, which is required by the canonical feature profile.
+The canonical feature profile needs libadwaita 1.10, GTK 4.24 and VTE 0.84 or newer (its `adw-1-10`, `gtk-4-24` and `vte-0-84` features).
 
 ## Canonical macOS Feature Profile
 
-Every macOS build, package, and local audit uses this feature set:
+`scripts/macos-build.sh`, and with it the DMG and `scripts/macos-ci.sh`, builds with this feature set:
 
 ```text
-tray-macos,system-keyring,vnc-embedded,rdp-embedded,gfx-h264,rdp-audio,rd-gateway,adw-1-8
+tray-macos,system-keyring,vnc-embedded,rdp-embedded,gfx-h264,rdp-audio,rd-gateway,bitwarden-serve,adw-1-10,gtk-4-24,vte-0-84
 ```
 
 Print the authoritative value directly from the producer script:
@@ -37,6 +37,8 @@ Print the authoritative value directly from the producer script:
 ```
 
 Linux-only `tray`, `wayland-native`, and `web-embedded` are intentionally excluded. SPICE continues to use an external viewer; the removed `spice-embedded` feature must not be added to macOS commands.
+
+The Homebrew formula builds the same set without the three version features and picks its `adw-1-*`, `gtk-4-*` and `vte-0-*` features itself, with `pkg-config --atleast-version` against the installed libraries. Both lists are written out by hand, so a feature added to `default` in `rustconn/Cargo.toml` has to be added to both: `bitwarden-serve`, which makes the Settings ▸ Secrets switch **Keep the CLI running (faster)** work, reached them only in 0.27.0. The canonical profile gained `vte-0-84` in the same release; the **Command finished** monitoring mode needs it, and the formula already detected it. `scripts/check-feature-ladders.sh` fails when a ladder gains a rung that the canonical profile does not name.
 
 ## Canonical Application Build
 
@@ -61,8 +63,8 @@ Unsigned output is the default. Launching an unsigned relocated bundle through t
 The script builds both binaries:
 
 ```bash
-cargo build -p rustconn --no-default-features \
-  --features "tray-macos,system-keyring,vnc-embedded,rdp-embedded,gfx-h264,rdp-audio,rd-gateway,adw-1-8"
+FEATURES="$(./scripts/macos-build.sh --print-features)"
+cargo build -p rustconn --no-default-features --features "$FEATURES"
 cargo build -p rustconn-cli --features full
 ```
 
@@ -187,11 +189,13 @@ hdiutil detach /Volumes/RustConnRu
 
 ## Local-Only CI and Audit
 
-No hosted workflow is required or modified for the macOS gate. Run it locally:
+The full macOS gate runs locally, not on hosted runners:
 
 ```bash
 ./scripts/macos-ci.sh
 ```
+
+The manually dispatched `ci.yml` runs Clippy and tests for the five `rustconn-*-sys` crates in `macos-sys`. It does not build the canonical `.app` or run the Homebrew formula.
 
 The gate checks formatting, warning-free Clippy with the canonical macOS features, the `rustconn-core`, `rustconn-cli` and GUI test suites, `cargo deny`, `cargo audit`, `cargo outdated`, a fresh ad-hoc release bundle, CLI smoke tests, plist validity, code-signature integrity, `@rpath`, the bundled OpenH264 library and its architecture, and absence of absolute Homebrew dylib references.
 
@@ -228,15 +232,15 @@ To build and run in one step with `cargo run`, pass the macOS feature set. The d
 
 ```bash
 BREW_PREFIX="$(brew --prefix)"
+FEATURES="$(./scripts/macos-build.sh --print-features)"
 PKG_CONFIG_PATH="$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/share/pkgconfig" \
 XDG_DATA_DIRS="$HOME/.local/share:$BREW_PREFIX/share:/usr/local/share:/usr/share" \
 GSETTINGS_SCHEMA_DIR="$(brew --prefix glib)/share/glib-2.0/schemas" \
 RUST_LOG=debug \
-cargo run -p rustconn --no-default-features \
-  --features "tray-macos,system-keyring,vnc-embedded,rdp-embedded,gfx-h264,rdp-audio,rd-gateway,adw-1-8"
+cargo run -p rustconn --no-default-features --features "$FEATURES"
 ```
 
-Drop `adw-1-8` if the installed libadwaita is older than 1.8 (`brew info libadwaita`). Arguments for the app go after a trailing `--`.
+If the installed libadwaita is older than 1.10, GTK older than 4.24 or VTE older than 0.84 (`pkg-config --modversion libadwaita-1 gtk4 vte-2.91-gtk4`), remove `adw-1-10`, `gtk-4-24` or `vte-0-84` from `FEATURES`; with VTE 0.78 to 0.83, use `vte-0-78` instead of `vte-0-84`. Arguments for the app go after a trailing `--`.
 
 For realistic runtime and Dock behavior, use the bundle:
 
@@ -246,19 +250,20 @@ open dist/RustConnRu.app
 
 ## Homebrew Formula
 
-The repository formula is `packaging/macos/rustconn.rb`. Its tag-only source is a temporary pre-tag state that avoids a fabricated checksum; a Git tag is mutable, so the formula must not be published in that form. Before publishing to a tap, replace the source with the release archive and its measured SHA-256 (or pin the release commit as the Git revision):
+The HEAD-only formula `packaging/macos/rustconn.rb` is a local packaging reference. The fork does not publish a tap or update one from `release.yml`; see the [manual release guide](CI_BUILD_FLOW.md).
 
-```bash
-curl -sL https://github.com/totoshko88/RustConn/archive/refs/tags/v<version>.tar.gz \
-  | shasum -a 256
-```
-
-Never copy a checksum from another version. Test formula syntax and installation with:
+To check the formula, install it through a local tap. Homebrew does not accept `brew install ./packaging/macos/rustconn.rb`:
 
 ```bash
 ruby -c packaging/macos/rustconn.rb
-brew install --build-from-source ./packaging/macos/rustconn.rb
+brew tap-new local/rustconn
+tap="$(brew --repository local/rustconn)"
+mkdir -p "$tap/Formula"
+cp packaging/macos/rustconn.rb "$tap/Formula/rustconn.rb"
+brew install --HEAD local/rustconn/rustconn
 ```
+
+This builds the fork's `main` branch named by the formula's `head` URL, not your working tree. Use the canonical build to test your working-tree sources.
 
 The formula builds its own `.app` under `#{prefix}/RustConnRu.app`, and it must obey the same rule as the canonical producer: `CFBundleExecutable` names a real binary inside `Contents/MacOS`, never a wrapper that `exec`s one from the keg's `bin`. Re-exec destroys the bundle identity — generic Dock tile, wrong name, and no LaunchServices scene for `NSStatusItem`. Because that copy is not reached by `scripts/macos-build.sh`, verify the formula's bundle separately after changing it:
 
@@ -335,13 +340,14 @@ The `xfreerdp` binary from Homebrew's `freerdp` needs XQuartz
 
 WinRM connections run `evil-winrm`, a Ruby gem with no Homebrew formula. Use
 Homebrew's Ruby, not the system one, and link the gem's launcher onto `PATH`
-(the gem directory follows the Ruby ABI version, `4.0.0` at the time of
-writing):
+(the gem directory follows the Ruby ABI version, so the commands ask Ruby for it
+instead of hard-coding it):
 
 ```bash
 brew install ruby
-/opt/homebrew/opt/ruby/bin/gem install --no-document evil-winrm
-ln -sf /opt/homebrew/lib/ruby/gems/4.0.0/bin/evil-winrm /opt/homebrew/bin/evil-winrm
+"$(brew --prefix ruby)/bin/gem" install --no-document evil-winrm
+ln -sf "$("$(brew --prefix ruby)/bin/gem" environment gemdir)/bin/evil-winrm" "$(brew --prefix)/bin/evil-winrm"
+command -v evil-winrm
 ```
 
 SPICE needs `remote-viewer` from virt-viewer. Homebrew core has no formula for
@@ -386,6 +392,9 @@ All macOS-specific Rust paths are target-gated. Key areas are:
 | File | Purpose |
 |------|---------|
 | `rustconn-pty-sys/` | Isolated PTY and controlling-terminal FFI |
+| `rustconn-dock-sys/` | Dock tile image for a launch with no `.app` behind it |
+| `rustconn-lock-sys/` | Screen-lock and sleep notifications, on which RustConn removes the SSH keys it added to the agent |
+| `rustconn/src/renderer.rs` | GSK renderer choice, Cairo inside a macOS guest VM |
 | `rustconn-core/src/secret/macos_keychain.rs` | Security.framework secret backend |
 | `rustconn-core/src/secret/keyring.rs` | Native auxiliary Keychain delegation on macOS |
 | `rustconn-core/src/cli_download/` | Homebrew and application search paths |

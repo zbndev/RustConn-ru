@@ -68,10 +68,9 @@ first.
   compile with whatever their base provides. The file itself lists every channel
   and whether it honours the pin; keep that list correct when adding a channel.
 - Snap is on `core26` with the `gnome` extension (platform `gnome-core26`, GPU
-  `mesa-2604`) and builds with `adw-1-8`. It needs Snapcraft >= 9.2, the first
-  release whose `gnome` extension accepts core26 (issue #174). It still trails
-  the Flatpak's GNOME runtime by a release or two. It builds the default
-  features plus `adw-1-8`, so `web-embedded` is on: WebKitGTK 6.0 comes from the
+  `mesa-2604`) and needs Snapcraft >= 9.2, the first release whose `gnome`
+  extension accepts core26 (issue #174). It builds the default features plus
+  `adw-1-8` and `vte-0-84`, so `web-embedded` is on: WebKitGTK 6.0 comes from the
   platform, and WebKit skips its bubblewrap sandbox inside snaps (issue #244,
   `docs/SNAP.md`).
 - OBS needs the version in four places with four different syntaxes:
@@ -86,14 +85,15 @@ first.
 
 ```bash
 scripts/bump-version.sh X.Y.Z            # dry run, shows the diff
-scripts/bump-version.sh X.Y.Z --write    # apply, then self-check (maintainer: it writes Flathub too)
+scripts/bump-version.sh X.Y.Z --write    # apply, then self-check (maintainer)
 ```
 
-`--write` includes the Flathub manifest, so it is the maintainer's command. An
-agent runs the dry run and writes the other files from its diff.
+The maintainer runs `--write`. An agent uses the dry-run diff to prepare local
+packaging changes. The Flathub reference template has no application tag to bump.
 
 It reads `PKG_FILES` out of `release.sh` at runtime rather than keeping a second
-copy, writes the workspace `Cargo.toml` and all 16 version-only files, and then
+copy, writes the workspace `Cargo.toml` and the 19 version-only files (every
+`PKG_FILES` entry but the three changelogs below; 22 in all), and then
 re-checks its own work with release.sh's patterns. Three files are expected to
 still fail afterwards — `debian/changelog`, `packaging/obs/debian.changelog` and
 `packaging/obs/rustconn.changes` need a written entry, as do the `%changelog`

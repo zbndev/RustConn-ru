@@ -63,16 +63,17 @@ The screenshots show an upstream demo lab: Windows Server over RDP and WinRM, Li
 
 | Protocol | Client | Type |
 |----------|--------|------|
-| SSH | VTE terminal (port forwarding: -L/-R/-D) | Embedded |
+| SSH | OpenSSH `ssh` via VTE (port forwarding: -L/-R/-D) | External |
+| SFTP | System file manager (sftp:// URI) or Midnight Commander in a tab | External (`mc` bundled in Flatpak) |
 | RDP | IronRDP / FreeRDP fallback (bundled in Flatpak) | Embedded + external |
 | VNC | vnc-rs / vncviewer fallback | Embedded + external |
 | SPICE | remote-viewer / virt-viewer | External |
-| Telnet | VTE terminal | Embedded |
-| WinRM | evil-winrm via VTE | External |
+| Telnet | telnet via VTE | External (bundled in Flatpak) |
+| WinRM | [evil-winrm](docs/USER_GUIDE.md#winrm-windows-powershell) via VTE | External |
 | Serial | picocom via VTE | External (bundled in Flatpak) |
 | Kubernetes | kubectl exec via VTE | External |
 | MOSH | mosh via VTE | External |
-| Zero Trust | AWS SSM, GCP IAP, Azure Bastion, Azure SSH (AAD), OCI, Cloudflare, Teleport, Tailscale, Boundary, Hoop.dev | External |
+| Zero Trust | AWS SSM, GCP IAP, Azure Bastion, Azure SSH (AAD), OCI, Cloudflare, Teleport, Tailscale, Boundary, Hoop.dev, or a custom command | External |
 | Web | Embedded WebKitGTK 6.0 browser (Linux) / System browser / Custom browser command | Embedded + external |
 
 ## Installation
@@ -98,7 +99,7 @@ verify a download with
 `gh attestation verify <file> --repo zbndev/RustConn-ru`
 ([details](docs/CI_BUILD_FLOW.md#артефакты)).
 
-Keyboard shortcuts are customizable in Settings → Keybindings; press `Ctrl+?`
+Keyboard shortcuts are customizable in Settings → Interface → Keyboard Shortcuts; press `Ctrl+?`
 in the app for the complete, always-current list.
 
 ### Upstream sources (reference)
@@ -130,6 +131,8 @@ distribution packages, not this fork.
 | [Build Guide](docs/BUILD.md) | Building from source, feature flags, per-distro prerequisites |
 | [macOS Build](docs/MACOS_BUILD.md) | Building and running on macOS, Homebrew, DMG packaging |
 | [Windows / WSL2](docs/WSL.md) | Running RustConn on Windows via WSLg |
+| [Upstream Snap](docs/SNAP.md) | Snap interfaces to connect, bundled components and known limits |
+| [Bitwarden Setup](docs/BITWARDEN_SETUP.md) | Using the Bitwarden CLI as the secret backend |
 | [CLI Reference](docs/CLI_REFERENCE.md) | `rustconn-cli` commands and examples |
 | [Architecture](docs/ARCHITECTURE.md) | Crate structure and design decisions |
 | [CI & Build Flow](docs/CI_BUILD_FLOW.md) | Manual upstream review, CI checks, four-format builds and draft releases |

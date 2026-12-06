@@ -395,6 +395,24 @@ impl SettingsDialog {
         logging_group.add(&logging_expander);
         terminal_page.add(&logging_group);
 
+        // Diagnostics: not a setting, so it stays out of the logging tuples.
+        // The row only activates `app.debug-log`, which shows the command that
+        // starts RustConn with a debug log (it cannot switch logging on live).
+        let diagnostics_group = adw::PreferencesGroup::builder()
+            .title(i18n("Diagnostics"))
+            .build();
+        let debug_log_row = adw::ActionRow::builder()
+            .title(i18n("Debug Logging"))
+            .subtitle(i18n(
+                "Shows a command that enables debug logging after a restart",
+            ))
+            .activatable(true)
+            .action_name("app.debug-log")
+            .build();
+        debug_log_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        diagnostics_group.add(&debug_log_row);
+        terminal_page.add(&diagnostics_group);
+
         // Add global highlight rules group to terminal page. One ExpanderRow
         // per rule directly in the group's boxed list — no nested
         // ScrolledWindow (scrolling inside a scrollable preferences page is
@@ -648,7 +666,7 @@ impl SettingsDialog {
                                         crate::toast::show_toast_on_window(
                                             &win_inner,
                                             &crate::i18n::i18n(
-                                                "Restored files but failed to reload settings. Please restart.",
+                                                "The files were restored, but the settings could not be reloaded. Restart RustConnRu to apply them.",
                                             ),
                                             crate::toast::ToastType::Warning,
                                         );
@@ -663,14 +681,14 @@ impl SettingsDialog {
                                 // transient result — a toast would vanish before
                                 // the user reads it (GNOME HIG: toast vs dialog).
                                 let done = adw::AlertDialog::new(
-                                    Some(&crate::i18n::i18n("Settings restored")),
+                                    Some(&crate::i18n::i18n("Settings Restored")),
                                     Some(&crate::i18n::i18n_f(
                                         "Restored {} files. Restart RustConn to apply the restored settings.",
                                         &[&count.to_string()],
                                     )),
                                 );
-                                done.add_response("later", &crate::i18n::i18n("Restart later"));
-                                done.add_response("quit", &crate::i18n::i18n("Quit now"));
+                                done.add_response("later", &crate::i18n::i18n("Restart Later"));
+                                done.add_response("quit", &crate::i18n::i18n("Quit Now"));
                                 done.set_response_appearance(
                                     "quit",
                                     adw::ResponseAppearance::Suggested,
@@ -1724,7 +1742,7 @@ impl SettingsDialog {
                 passbolt_root_search_row: passbolt_root_search_row_clone.clone(),
                 onepassword_token_entry: onepassword_token_entry_clone.clone(),
                 onepassword_storage_combo: onepassword_storage_combo_clone.clone(),
-                secret_tool_available: Rc::new(RefCell::new(None)), // dummy, не використовується при збиранні
+                keyring_available: Rc::new(RefCell::new(None)), // dummy, не використовується при збиранні
                 keyring_gaps: keyring_gaps_clone.clone(), // not read by collect; kept truthful
                 pass_group: adw::PreferencesGroup::new(), // dummy, не використовується при збиранні
                 pass_store_dir_entry: pass_store_dir_entry_clone.clone(),

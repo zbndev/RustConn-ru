@@ -30,8 +30,13 @@ use crate::i18n::i18n;
 
 /// Creates the RDP options panel with all protocol-specific widgets.
 ///
+/// `freerdp_clients` fills the FreeRDP client dropdown after "Automatic". The
+/// dialog detects them once and maps the selection back through the same list.
+///
 /// Returns a 47-element tuple matching the fields expected by `ConnectionDialog`.
-pub(super) fn create_rdp_options() -> (
+pub(super) fn create_rdp_options(
+    freerdp_clients: &[String],
+) -> (
     GtkBox,
     DropDown,
     DropDown,
@@ -57,6 +62,7 @@ pub(super) fn create_rdp_options() -> (
     SpinButton,
     SpinButton,
     SpinButton,
+    adw::SwitchRow,
     adw::SwitchRow,
     adw::SwitchRow,
     adw::SwitchRow,
@@ -634,6 +640,20 @@ pub(super) fn create_rdp_options() -> (
     )));
     features_group.add(&rdp_admin_session_check);
 
+    // View Only: start the session observing, input gated (mirrors the VNC
+    // page's View Only switch). The embedded viewer's toolbar toggle can take
+    // the session back mid-flight; this row is the saved starting state.
+    // The embedded-only limit is in the subtitle, not a tooltip: a tooltip
+    // needs a hover that touch screens do not have (GNOME HIG).
+    let rdp_view_only_check = adw::SwitchRow::builder()
+        .title(i18n("View Only"))
+        .subtitle(i18n(
+            "Start with keyboard and mouse input disabled. Embedded client only",
+        ))
+        .active(false)
+        .build();
+    features_group.add(&rdp_view_only_check);
+
     // Kerberos authentication for NLA (issue #351). Needed for accounts in AD
     // "Protected Users", which may not use NTLM. Embedded client: sspi signs in
     // with the saved password — a `kinit` ticket is not used — and fails rather
@@ -699,7 +719,6 @@ pub(super) fn create_rdp_options() -> (
 
     // FreeRDP client selection (issue #340). "Automatic" plus every installed
     // client; only the external client reads this.
-    let freerdp_clients = crate::embedded_rdp::detect::available_freerdp_clients();
     let mut freerdp_client_labels: Vec<String> = vec![i18n("Automatic")];
     freerdp_client_labels.extend(freerdp_clients.iter().cloned());
     let freerdp_client_strs: Vec<&str> = freerdp_client_labels.iter().map(String::as_str).collect();
@@ -1088,6 +1107,7 @@ pub(super) fn create_rdp_options() -> (
         rdp_mptcp_check,
         rdp_fido2_check,
         rdp_admin_session_check,
+        rdp_view_only_check,
         rdp_kerberos_check,
         rdp_kdc_address_entry,
         rdp_jump_host_dropdown,

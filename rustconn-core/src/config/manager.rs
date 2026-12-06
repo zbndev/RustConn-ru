@@ -3,8 +3,10 @@
 //! This module provides the `ConfigManager` which handles loading and saving
 //! configuration files for connections, groups, snippets, and application settings.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::merge::{Mergeable, SharedBase, merge_three_way};
@@ -696,11 +698,22 @@ impl ConfigManager {
     ///
     /// Returns an error if the file exists but cannot be parsed.
     pub fn load_connections(&self) -> ConfigResult<Vec<Connection>> {
-        let path = self.config_dir.join(CONNECTIONS_FILE);
-        let file: ConnectionsFile = self.load_marked_toml_file(&path)?;
-        let connections = file.connections.into_owned();
+        let connections = self.read_connections()?;
         warn_invalid("connection", &Self::validate_connections(&connections));
         Ok(connections)
+    }
+
+    /// Reads the connections file without the validation warnings
+    /// [`Self::load_connections`] logs.
+    ///
+    /// For the read inside [`Self::save_connections_merged`], which only looks
+    /// for what another process wrote. The load before it has warned about
+    /// the file already, and a `rustconn-cli` command, which loads and then
+    /// saves, would otherwise print each warning twice.
+    fn read_connections(&self) -> ConfigResult<Vec<Connection>> {
+        let path = self.config_dir.join(CONNECTIONS_FILE);
+        let file: ConnectionsFile = self.load_marked_toml_file(&path)?;
+        Ok(file.connections.into_owned())
     }
 
     /// Copies `connections.toml` to `connections.toml.<tag>.bak` (owner-only)
@@ -781,11 +794,17 @@ impl ConfigManager {
     ///
     /// Returns an error if the file exists but cannot be parsed.
     pub fn load_groups(&self) -> ConfigResult<Vec<ConnectionGroup>> {
-        let path = self.config_dir.join(GROUPS_FILE);
-        let file: GroupsFile = self.load_marked_toml_file(&path)?;
-        let groups = file.groups.into_owned();
+        let groups = self.read_groups()?;
         warn_invalid("group", &Self::validate_groups(&groups));
         Ok(groups)
+    }
+
+    /// Reads the groups file without the validation warnings
+    /// [`Self::load_groups`] logs; see [`Self::read_connections`].
+    fn read_groups(&self) -> ConfigResult<Vec<ConnectionGroup>> {
+        let path = self.config_dir.join(GROUPS_FILE);
+        let file: GroupsFile = self.load_marked_toml_file(&path)?;
+        Ok(file.groups.into_owned())
     }
 
     /// Saves connection groups to the configuration file
@@ -850,7 +869,7 @@ impl ConfigManager {
     ) -> ConfigResult<()> {
         self.ensure_config_dir()?;
         let path = self.config_dir.join(CONNECTIONS_FILE);
-        self.merge_save_list(&path, base, mine, Self::load_connections, |merged| {
+        self.merge_save_list(&path, base, mine, Self::read_connections, |merged| {
             Self::render_connections(merged)
         })
     }
@@ -885,7 +904,7 @@ impl ConfigManager {
     ) -> ConfigResult<()> {
         self.ensure_config_dir()?;
         let path = self.config_dir.join(GROUPS_FILE);
-        self.merge_save_list(&path, base, mine, Self::load_groups, |merged| {
+        self.merge_save_list(&path, base, mine, Self::read_groups, |merged| {
             Self::render_toml(&GroupsFile {
                 written_by: Some(RUNNING_VERSION.to_owned()),
                 groups: std::borrow::Cow::Borrowed(merged),
@@ -1346,8 +1365,17 @@ impl ConfigManager {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be written.
+    /// Returns an error if the file cannot be written, or
+    /// [`ConfigError::RestoredPendingRestart`] (nothing is written) when a backup
+    /// was restored in this process and the application has not restarted.
     pub fn save_settings(&self, settings: &AppSettings) -> ConfigResult<()> {
+        if self.settings_frozen_by_restore() {
+            tracing::warn!(
+                dir = %self.config_dir.display(),
+                "Settings not saved: a backup was restored in this run, restart to apply it"
+            );
+            return Err(ConfigError::RestoredPendingRestart);
+        }
         self.ensure_config_dir()?;
         let path = self.config_dir.join(CONFIG_FILE);
         // Stamped on a copy, never on `settings`: the caller's value keeps the
@@ -1358,6 +1386,16 @@ impl ConfigManager {
             ..settings.clone()
         };
         self.save_toml_file(&path, &stamped)
+    }
+
+    /// True when [`Self::restore_from_archive`] wrote files into this directory
+    /// during this process. The running application still holds the settings it
+    /// loaded before the restore, so saving them would overwrite the restored
+    /// `[secrets]` and `[[global_variables]]` (issue #470).
+    fn settings_frozen_by_restore(&self) -> bool {
+        RESTORED_DIRS
+            .lock()
+            .is_ok_and(|dirs| dirs.contains(&self.config_dir))
     }
 
     // ========== Global Variables ==========
@@ -1759,12 +1797,24 @@ impl ConfigManager {
             })?;
             self.write_locked(&dest_path, &text)?;
             count += 1;
+            // ponytail: frozen until restart, no live reload; see issue #470.
+            // Only config.toml holds what the stale in-memory settings would
+            // overwrite; the other files are merged on save.
+            if name_str == CONFIG_FILE
+                && let Ok(mut dirs) = RESTORED_DIRS.lock()
+            {
+                dirs.insert(self.config_dir.clone());
+            }
         }
 
         tracing::info!(path = %src.display(), files = count, "Settings restored from backup");
         Ok(count)
     }
 }
+
+/// Config directories restored from a backup in this process. Keyed by
+/// directory so unit tests, which share one process, do not freeze each other.
+static RESTORED_DIRS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// Logs the entries a `validate_*` pass flagged. Warning only: the loaded data
 /// is never filtered, so a config that an older version wrote (an empty name, a
@@ -2222,6 +2272,73 @@ mod tests {
             !conn_file.with_extension("tmp").exists(),
             "atomic restore must not leave a .tmp file behind"
         );
+    }
+
+    #[test]
+    fn stale_settings_save_after_restore_keeps_restored_secrets() {
+        use crate::variables::Variable;
+        let (manager, temp) = create_test_manager();
+        let mut original = AppSettings::default();
+        original.secrets.kdbx_enabled = true;
+        original.global_variables = vec![Variable::new_secret("api", "")];
+        manager.save_settings(&original).unwrap();
+        let archive = temp.path().join("backup.zip");
+        manager.backup_to_archive(&archive).unwrap();
+
+        // Another device: empty directory, restore, then a stale save.
+        let (device_b, _temp_b) = create_test_manager();
+        device_b.restore_from_archive(&archive).unwrap();
+        let refused = device_b.save_settings(&AppSettings::default());
+        assert!(
+            matches!(refused, Err(ConfigError::RestoredPendingRestart)),
+            "a refused save must be an error callers can show: {refused:?}"
+        );
+        assert!(matches!(
+            device_b.save_variables(&[]),
+            Err(ConfigError::RestoredPendingRestart)
+        ));
+
+        let loaded = device_b.load_settings().unwrap();
+        assert!(loaded.secrets.kdbx_enabled);
+        assert_eq!(loaded.global_variables.len(), 1);
+    }
+
+    #[test]
+    fn restoring_an_archive_without_config_toml_does_not_freeze_settings() {
+        let (source, temp) = create_test_manager();
+        source
+            .save_connections(&[Connection::new(
+                "Only".to_string(),
+                "only.example.com".to_string(),
+                22,
+                ProtocolConfig::Ssh(SshConfig::default()),
+            )])
+            .unwrap();
+        // No config.toml was ever saved in `source`, so the archive has none.
+        let archive = temp.path().join("backup.zip");
+        source.backup_to_archive(&archive).unwrap();
+
+        let (target, _t) = create_test_manager();
+        assert_eq!(target.restore_from_archive(&archive).unwrap(), 1);
+        let mut settings = AppSettings::default();
+        settings.secrets.kdbx_enabled = true;
+        target.save_settings(&settings).unwrap();
+        assert!(target.load_settings().unwrap().secrets.kdbx_enabled);
+    }
+
+    #[test]
+    fn settings_save_in_a_directory_never_restored_still_works() {
+        let (restored, temp) = create_test_manager();
+        restored.save_settings(&AppSettings::default()).unwrap();
+        let archive = temp.path().join("backup.zip");
+        restored.backup_to_archive(&archive).unwrap();
+        restored.restore_from_archive(&archive).unwrap();
+
+        let (other, _t) = create_test_manager();
+        let mut settings = AppSettings::default();
+        settings.secrets.kdbx_enabled = true;
+        other.save_settings(&settings).unwrap();
+        assert!(other.load_settings().unwrap().secrets.kdbx_enabled);
     }
 
     // ========== Version skew ==========

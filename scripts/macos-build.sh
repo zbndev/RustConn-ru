@@ -16,7 +16,10 @@ cd "$PROJECT_DIR"
 
 APP_DIR="$PROJECT_DIR/dist/RustConnRu.app"
 BUNDLE_ID="io.github.zbndev.RustConnRu"
-MACOS_FEATURES="tray-macos,system-keyring,vnc-embedded,rdp-embedded,gfx-h264,rdp-audio,rd-gateway,adw-1-10,gtk-4-24"
+# The GUI defaults without Linux-only tray, wayland-native and web-embedded,
+# plus tray-macos and the highest GNOME feature rungs supplied by Homebrew.
+# Keep in step with packaging/macos/rustconn.rb and the feature-ladder check.
+MACOS_FEATURES="tray-macos,system-keyring,vnc-embedded,rdp-embedded,gfx-h264,rdp-audio,rd-gateway,bitwarden-serve,adw-1-10,gtk-4-24,vte-0-84"
 ENTITLEMENTS="$PROJECT_DIR/packaging/macos/RustConn.entitlements"
 ICON_SVG="$PROJECT_DIR/rustconn/assets/icons/hicolor/scalable/apps/io.github.zbndev.RustConnRu.svg"
 VERSION="$(awk -F'"' '/^\[workspace\.package\]/{p=1} p&&/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
