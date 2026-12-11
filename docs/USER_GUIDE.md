@@ -4642,6 +4642,8 @@ Files saved by Remote Desktop Connection (UTF-16 with a byte-order mark) and UTF
 xdg-mime default io.github.totoshko88.RustConn.desktop application/x-rdp
 ```
 
+**macOS:** the app bundle lists `.rdp` and `.vv` files, so **Open With → RustConn** in Finder opens them, also when RustConn is already running. RustConn asks to be only an alternative handler: a double-click keeps using the program that owns the type now. To make it the default, choose a file in Finder, press Cmd+I, pick RustConn under **Open with** and press **Change All…**.
+
 ### Virt-Viewer (.vv) File Association
 
 RustConn registers as a handler for `.vv` files (SPICE/VNC connections from libvirt, Proxmox VE, oVirt). Double-clicking a `.vv` file opens RustConn and connects automatically.

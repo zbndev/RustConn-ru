@@ -187,6 +187,23 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>RDP connection file</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>rdp</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Virt-viewer connection file</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>vv</string></array>
+        </dict>
+    </array>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>RustConn needs access to import SSH configurations and connection files.</string>
     <key>NSAppleEventsUsageDescription</key>
