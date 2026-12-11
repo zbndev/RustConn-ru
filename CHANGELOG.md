@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`start: <connection> cluster=<name>` works in scripts** — the script command was parsed but answered "not supported". The started session's tab now joins the named cluster's tab group, like a tab opened from the Clusters dialog, and the script continues with the session's id as for any `start`. The cluster is given by name or UUID, and the connection need not be one of its members. An unknown cluster ends the script with `Unknown cluster: <name>`. (`rustconn/src/script_runner.rs`, `docs/USER_GUIDE.md`)
+
 ## [0.27.7] - 2026-12-10
 
 ### Added

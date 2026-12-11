@@ -3035,7 +3035,7 @@ Right-click inside a terminal tab → **Record Script…**, type the commands yo
 | `print <text>` | Print an ANSI-coloured message on the terminal |
 | `ask "<prompt>" [hide] [default "<value>"] <var>` | Ask the user for input; `hide` masks it, `default` pre-fills it |
 | `msg <text> [ok]` | Show a message window (optionally with an OK button) |
-| `start <name-or-uuid> [manual] [-> uuid,tmp]` | Start a session; optionally record its ids |
+| `start <name-or-uuid> [manual] [cluster=<name-or-uuid>] [-> uuid,tmp]` | Start a session; optionally record its ids. With `cluster=`, the session's tab joins that cluster's tab group, as a tab opened from the Clusters dialog does. The connection need not be a member of the cluster; an unknown cluster ends the script with an error |
 | `select <name-or-uuid> [-> uuid,tmp]` | Select an open session |
 | `stop <session-var>` | Close a session |
 | `split <a> <b> [vertical]` | Split two sessions into a shared layout |

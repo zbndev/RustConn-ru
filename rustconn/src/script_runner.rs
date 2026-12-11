@@ -219,18 +219,6 @@ impl ScriptHost for GuiHost {
         let monitoring = Rc::clone(&self.monitoring);
         let split_view = Rc::clone(&self.runtime.split_view);
 
-        // `cluster=` is parsed by core but not implemented here. Say so instead of
-        // silently starting a plain session. shortcut: reject, implement via
-        // a cluster launcher if scripts ever need it.
-        if let Some(cluster) = cluster {
-            let message = format!("start: cluster=<name> is not supported (got `{cluster}`)");
-            glib::idle_add_local_once(move || {
-                engine.borrow_mut().finish(Some(message));
-                resume();
-            });
-            return;
-        }
-
         // Defer every engine mutation to the main loop: the engine holds its
         // `RefCell` borrow while this host method runs, so touching it here
         // panics with "RefCell already borrowed".
@@ -243,6 +231,21 @@ impl ScriptHost for GuiHost {
             });
             return;
         };
+
+        // `cluster=<name>`: the session's tab joins that cluster, as a tab
+        // opened from the Clusters dialog does. The connection need not be one
+        // of the cluster's members; the script names it explicitly.
+        if let Some(cluster) = cluster {
+            let Some((cluster_id, cluster_name)) = resolve_cluster(&state, cluster) else {
+                let message = format!("Unknown cluster: {cluster}");
+                glib::idle_add_local_once(move || {
+                    engine.borrow_mut().finish(Some(message));
+                    resume();
+                });
+                return;
+            };
+            notebook.mark_cluster_pending(cluster_id, &cluster_name, connection_id, false);
+        }
 
         let observer = crate::window::types::SessionStartObserver::new(move |session_id| {
             glib::idle_add_local_once(move || {
@@ -751,6 +754,21 @@ fn resolve_connection_id(state: &SharedAppState, selector: &str) -> Option<Uuid>
         .into_iter()
         .find(|c| c.name == selector)
         .map(|c| c.id)
+}
+
+/// Resolves a cluster name or UUID to its id and name.
+fn resolve_cluster(state: &SharedAppState, selector: &str) -> Option<(Uuid, String)> {
+    let state_ref = state.try_borrow().ok()?;
+    if let Ok(id) = Uuid::parse_str(selector)
+        && let Some(cluster) = state_ref.get_cluster(id)
+    {
+        return Some((cluster.id, cluster.name.clone()));
+    }
+    state_ref
+        .get_all_clusters()
+        .into_iter()
+        .find(|c| c.name == selector)
+        .map(|c| (c.id, c.name.clone()))
 }
 
 /// Resolves a session name or UUID to a session id.
