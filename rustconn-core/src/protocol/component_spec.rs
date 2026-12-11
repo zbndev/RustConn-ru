@@ -353,9 +353,13 @@ pub fn install_advice(id: &str, platform: InstallPlatform) -> Vec<&'static Insta
 ///
 /// True for `SkipLatest` downloads and for pip installs, which run no hash
 /// check at all. `Published` and `Static` fail the install on a missing or
-/// wrong hash, so they are verified.
+/// wrong hash, so they are verified. A gem is the exception: its own file is
+/// held to a pinned hash, but RubyGems then fetches its dependencies unpinned.
 #[must_use]
 pub fn is_unverified(component: &DownloadableComponent) -> bool {
+    if component.install_method == InstallMethod::Gem {
+        return true;
+    }
     match component.checksum {
         ChecksumPolicy::SkipLatest => true,
         ChecksumPolicy::None => component.install_method == InstallMethod::Pip,
@@ -1181,6 +1185,8 @@ mod tests {
             "az",
             "oci",
             "pywinrm",
+            // The gem file is pinned, its dependencies are not.
+            "evil-winrm",
         ];
         expected.sort_unstable();
         assert_eq!(unverified, expected);
@@ -1217,6 +1223,11 @@ mod tests {
         assert!(!is_unverified(&with(
             ChecksumPolicy::Static("x"),
             InstallMethod::Download
+        )));
+        // The gem file is pinned, its dependencies are not.
+        assert!(is_unverified(&with(
+            ChecksumPolicy::Static("x"),
+            InstallMethod::Gem
         )));
     }
 

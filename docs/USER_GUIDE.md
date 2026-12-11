@@ -477,7 +477,7 @@ Where each WinRM client comes from:
 
 | Package | Interactive session (`evil-winrm`) | Run Local Script `.ps1` (`pywinrm`) |
 |---------|-------------------------------------|-------------------------------------|
-| Native Linux (.deb, .rpm, AppImage, source) | `gem install --user-install evil-winrm` or your distribution's package | `python3-winrm` from your distribution, or `pip install pywinrm` |
+| Native Linux (.deb, .rpm, AppImage, source) | Menu → **Components** → *Protocol Clients* → evil-winrm (needs Ruby, see below), `gem install --user-install evil-winrm`, or your distribution's package | `python3-winrm` from your distribution, or `pip install pywinrm` |
 | macOS | Homebrew's Ruby, then `gem install --no-document evil-winrm` and a link onto `PATH` ([steps](MACOS_BUILD.md)); the system Ruby is not enough | `pip install pywinrm` |
 | Flatpak | Installed on the host (`gem install evil-winrm` or the distribution's package) and on the `PATH` of your login shell there; RustConn runs it through `flatpak-spawn --host` in that shell | Menu → **Components** → *Remote Scripts* → pywinrm |
 | Snap | Not available; use SSH, or the Flatpak or a native package | Menu → **Components** → *Remote Scripts* → pywinrm |
@@ -4168,13 +4168,15 @@ Download and install additional CLI tools from inside RustConn (in the Flatpak a
 - Not verified (no hash is published for the "latest" download): AWS CLI, AWS SSM Plugin, Google Cloud CLI, Cloudflare Tunnel, 1Password CLI. RustConn logs a warning and the dialog marks these rows **Unverified**.
 - Installed with `pip`, without hash pinning (also marked **Unverified**): Azure CLI, OCI CLI, pywinrm.
 
-Programs outside this list are not installed by RustConn: FreeRDP is not offered as a download, and `evil-winrm`, KeePassXC and `remote-viewer` come from your system (see [WinRM](#winrm-windows-powershell)). TigerVNC is the one protocol client in the native Linux allow-list (x86_64 only).
+Programs outside this list are not installed by RustConn: FreeRDP is not offered as a download, and KeePassXC and `remote-viewer` come from your system. TigerVNC (x86_64 only) and `evil-winrm` are the protocol clients in the native Linux allow-list (see [WinRM](#winrm-windows-powershell)).
 
 **Installation Location:** `~/.var/app/io.github.totoshko88.RustConn/cli/` in the Flatpak, `$SNAP_USER_DATA/cli/` in the Snap, `~/.local/share/rustconn/cli/` (or `$XDG_DATA_HOME/rustconn/cli/`) on native Linux
 
 #### Native Linux managed installs
 
-On a native Linux package the Components dialog offers a smaller allow-list: Teleport, HashiCorp Boundary, Hoop.dev, Bitwarden CLI, Proton Pass CLI, kubectl, and TigerVNC on x86_64. These are the components whose download has a pinned or vendor-published SHA256. Everything else stays out: the `SkipLatest`/`None` components (AWS CLI, AWS SSM Plugin, Google Cloud CLI, Cloudflare Tunnel, 1Password CLI, Azure CLI, OCI CLI, pywinrm), Tailscale (it needs its system daemon), the SSM plugin `.deb`, and `evil-winrm`.
+On a native Linux package the Components dialog offers a smaller allow-list: Teleport, HashiCorp Boundary, Hoop.dev, Bitwarden CLI, Proton Pass CLI, kubectl, `evil-winrm`, and TigerVNC on x86_64. These are the components whose download has a pinned or vendor-published SHA256. Everything else stays out: the `SkipLatest`/`None` components (AWS CLI, AWS SSM Plugin, Google Cloud CLI, Cloudflare Tunnel, 1Password CLI, Azure CLI, OCI CLI, pywinrm), Tailscale (it needs its system daemon) and the SSM plugin `.deb`.
+
+**evil-winrm (a Ruby gem).** RustConn never installs Ruby. **Install** checks first that the system has Ruby 2.7 or newer, the `gem` command, a C compiler, `make` and Ruby's development files (`ruby.h`), because some of the gem's dependencies are compiled; if something is missing, the dialog says what and gives the command for your distribution (for example `sudo apt install ruby-full build-essential`). Then the pinned gem file (4.1) is downloaded from rubygems.org and checked against its SHA256 before RubyGems runs, and RubyGems installs it and its dependencies into a private gem home under `<install location>/evil-winrm/`, so your own gems are not touched. Those dependencies are not pinned, so the row carries the **Unverified** badge. A small launcher in `evil-winrm/bin` is on the `PATH` RustConn gives its sessions, and **Uninstall** removes the whole folder. The Flatpak keeps using the copy on the host, and the Snap cannot run it.
 
 - **System first.** A managed copy is used only when the system has no such tool. Settings → **Clients** labels each row **System** or **RustConn**, so you can see which copy a session will run.
 - **Consent before download.** Install and Update show the URL, version, size and checksum status. A version or size that is not known before the download is shown as **unknown**. A vendor-published checksum is fetched from the vendor at install time: it catches a corrupted or truncated download, not a compromised vendor.

@@ -5727,6 +5727,10 @@ msgstr "გადაუმოწმებელი"
 msgid "Installed without a SHA256 hash check"
 msgstr "დაინსტალირებულია SHA256 ჰეშის შემოწმების გარეშე"
 
+#: rustconn/src/dialogs/flatpak_components.rs:293
+msgid "The gem file is checked against a pinned SHA256 checksum. Its dependencies are downloaded from rubygems.org and are not checked."
+msgstr "gem-ფაილი მოწმდება დაფიქსირებული SHA256 საკონტროლო ჯამით. მისი დამოკიდებულებები გადმოიწერება rubygems.org-დან და არ მოწმდება."
+
 #: rustconn/src/dialogs/flatpak_components.rs:308
 #: rustconn/src/dialogs/flatpak_components.rs:310
 #: rustconn/src/dialogs/flatpak_components.rs:577

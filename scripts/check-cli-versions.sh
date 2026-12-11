@@ -5,8 +5,8 @@
 # time, this script verifies that the upstream APIs/endpoints are accessible
 # and returning expected data formats.
 #
-# TigerVNC is the only component with a static pinned version — it's checked
-# against the GitHub releases API.
+# TigerVNC and evil-winrm are the components with a pinned version. TigerVNC is
+# checked against the GitHub releases API, evil-winrm against RubyGems.
 #
 # Usage:
 #   ./scripts/check-cli-versions.sh          # human-readable report
@@ -136,6 +136,15 @@ check_tigervnc_pinned() {
     echo "${pinned}|${latest}"
 }
 
+check_evil_winrm_pinned() {
+    # evil-winrm is a pinned gem: compare the pin with the newest RubyGems release.
+    local pinned latest
+    pinned=$(awk '/id: "evil-winrm"/{found=1} found && /pinned_version: Some/{gsub(/.*Some\("/,""); gsub(/".*/,""); print; exit}' "$CLI_DOWNLOAD_RS")
+    latest=$(curl -sL --max-time 10 "https://rubygems.org/api/v1/gems/evil-winrm.json" \
+        | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+    echo "${pinned}|${latest}"
+}
+
 # ── Component definitions ─────────────────────────────────────────
 # Format: id|display_name|check_function|type (auto|pinned)
 COMPONENTS=(
@@ -147,6 +156,7 @@ COMPONENTS=(
     "bw|Bitwarden CLI|check_bitwarden_endpoint|auto"
     "op|1Password CLI|check_1password_endpoint|auto"
     "vncviewer|TigerVNC|check_tigervnc_pinned|pinned"
+    "evil-winrm|evil-winrm|check_evil_winrm_pinned|pinned"
 )
 
 # Registry components this script does not check, each with the reason. Not part
@@ -173,7 +183,6 @@ UNCHECKED_COMPONENTS=(
     "az|installed with pip, which picks the version"
     "oci|installed with pip, which picks the version"
     "pywinrm|installed with pip, which picks the version"
-    "evil-winrm|installed with gem, which picks the version"
     "keepassxc|system package, not installed by RustConn"
     "pass|system package, not installed by RustConn"
     "passbolt|installed by the user (Homebrew or a GitHub release), not by RustConn"
