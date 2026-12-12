@@ -763,7 +763,7 @@ mod tests {
         assert!(install_plan("kubectl", &DEBIAN).unwrap().in_app_download);
         // macOS managed installs are EC-3b.
         assert!(!install_plan("kubectl", &MACOS).unwrap().in_app_download);
-        // evil-winrm is not a downloaded component and vncviewer is host-only.
+        // evil-winrm and vncviewer run natively only, so no sandbox downloads them.
         assert!(
             !install_plan("evil-winrm", &FLATPAK)
                 .unwrap()
@@ -785,6 +785,7 @@ mod tests {
             "bw",
             "pass-cli",
             "kubectl",
+            "evil-winrm",
         ] {
             let plan = install_plan(id, &DEBIAN).unwrap();
             assert!(plan.managed, "{id}");
@@ -800,7 +801,6 @@ mod tests {
             "oci",
             "pywinrm",
             "tailscale",
-            "evil-winrm",
             "mosh",
             "ssh",
         ] {

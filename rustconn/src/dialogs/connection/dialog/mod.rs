@@ -263,6 +263,9 @@ pub struct ConnectionDialog {
     vnc_jump_host_dropdown: DropDown,
     vnc_accept_certificate_check: adw::SwitchRow,
     vnc_mptcp_check: adw::SwitchRow,
+    vnc_desktop_size_dropdown: DropDown,
+    vnc_resolution_width_spin: SpinButton,
+    vnc_resolution_height_spin: SpinButton,
     vnc_connections_data: Rc<RefCell<Vec<(Option<Uuid>, String)>>>,
     vnc_viewers_data: Rc<RefCell<Vec<String>>>,
     // SPICE fields
@@ -502,7 +505,6 @@ pub struct ConnectionDialog {
 }
 
 /// Represents a local variable row in the connection dialog
-#[expect(dead_code, reason = "Fields kept for GTK widget lifecycle")]
 struct LocalVariableRow {
     /// The row widget
     row: ListBoxRow,
@@ -518,8 +520,6 @@ struct LocalVariableRow {
     description_entry: Entry,
     /// Delete button
     delete_button: Button,
-    /// Whether this is an inherited global variable (read-only name)
-    is_inherited: bool,
 }
 
 /// Represents an expect rule row in the connection dialog

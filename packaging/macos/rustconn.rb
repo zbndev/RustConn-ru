@@ -232,6 +232,23 @@ class Rustconn < Formula
           <string>#{version}</string>
           <key>NSHighResolutionCapable</key>
           <true/>
+          <key>CFBundleDocumentTypes</key>
+          <array>
+              <dict>
+                  <key>CFBundleTypeName</key><string>RDP connection file</string>
+                  <key>CFBundleTypeRole</key><string>Viewer</string>
+                  <key>LSHandlerRank</key><string>Alternate</string>
+                  <key>CFBundleTypeExtensions</key>
+                  <array><string>rdp</string></array>
+              </dict>
+              <dict>
+                  <key>CFBundleTypeName</key><string>Virt-viewer connection file</string>
+                  <key>CFBundleTypeRole</key><string>Viewer</string>
+                  <key>LSHandlerRank</key><string>Alternate</string>
+                  <key>CFBundleTypeExtensions</key>
+                  <array><string>vv</string></array>
+              </dict>
+          </array>
           <key>LSMinimumSystemVersion</key>
           <string>13.0</string>
           <key>NSDocumentsFolderUsageDescription</key>

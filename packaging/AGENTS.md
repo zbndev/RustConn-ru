@@ -27,9 +27,9 @@ submission to Flathub.
 
 Use `packaging/flatpak/*.yml` for this fork's downloadable Flatpak builds.
 Do not add Flathub publication workflows, tokens or automatic updates.
-`scripts/sync-cargo-sources.sh --check` remains the read-only dependency check;
-generating dependency sources for an actual Flathub submission is a maintainer
-task.
+`scripts/sync-cargo-sources.sh --check` checks the bundled archives and Cargo
+sources without writing. Preparing an actual Flathub submission remains a
+maintainer task.
 
 ## `PKG_FILES` in `scripts/release.sh` is canonical
 
@@ -48,12 +48,13 @@ first.
 - `packaging/flatpak/*.yml` are the active fork manifests;
   `packaging/flathub/*.yml` is reference-only. Keep local application IDs,
   asset paths and bundled dependency versions consistent, without preparing
-  or publishing a Flathub submission.
+  or publishing a Flathub submission. `--check` reports drift in module
+  archive URLs, SHA-256 checksums and mirrors.
 - `cargo-sources.json` exists twice for the same reason. The maintainer
   regenerates both — from `Cargo.lock`, then copied to Flathub — with one command
   so they cannot drift:
   ```bash
-  scripts/sync-cargo-sources.sh          # regenerate + copy; --check to verify only
+  scripts/sync-cargo-sources.sh          # module tarballs + regenerate + copy; --check to verify only
   ```
   It is due straight after any `cargo update`; otherwise the first
   `release.sh --dry-run` fails on stale sources (release.sh section 11b). An

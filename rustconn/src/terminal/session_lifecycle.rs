@@ -387,7 +387,8 @@ impl TerminalNotebook {
     /// 1. Removes the reconnect banner from the tab container
     /// 2. Resets the VTE terminal (clears screen, resets state)
     /// 3. Clears the disconnected indicator
-    /// 4. Removes stale automation sessions
+    /// 4. Removes stale automation sessions (the caller re-arms them with
+    ///    `reattach_automation` just before it spawns)
     /// 5. Cancels any background polling
     ///
     /// After calling this, the caller can re-use the same `session_id` to
@@ -434,9 +435,12 @@ impl TerminalNotebook {
                 self.reset_keeping_history(session_id, terminal);
             } else {
                 terminal.reset(true, true);
-                // A cleared buffer restarts at row 0, so no baseline is needed
-                // until the caller's banner pins one.
+                // A cleared buffer holds nothing of the previous session, so no
+                // baseline is needed until the caller's banner pins one. Its
+                // rows do not restart at 0: VTE goes on numbering from the end
+                // of the cleared history.
                 self.cursor_row_base.borrow_mut().remove(&session_id);
+                self.kept_history_rules.borrow_mut().remove(&session_id);
             }
         }
 
@@ -453,7 +457,9 @@ impl TerminalNotebook {
             info.reconnected_at = Some(chrono::Utc::now());
         }
 
-        // Remove stale automation session (will be re-created by the caller)
+        // Remove stale automation session. The reconnect caller re-arms it with
+        // `reattach_automation` right before the spawn, after any key unlock and
+        // password re-resolution; nothing else re-creates it.
         self.automation_sessions.borrow_mut().remove(&session_id);
 
         // Remove stale highlight rules (will be re-applied by the caller)
@@ -530,7 +536,12 @@ impl TerminalNotebook {
         terminal.feed(LEAVE_ALTERNATE_SCREEN);
 
         let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        terminal.feed(reconnect_separator(&i18n_f("Reconnected at {}", &[&stamp])).as_bytes());
+        let label = i18n_f("Reconnected at {}", &[&stamp]);
+        terminal.feed(reconnect_separator(&label).as_bytes());
+        // The re-armed Expect rules match only below this rule.
+        self.kept_history_rules
+            .borrow_mut()
+            .insert(session_id, reconnect_rule_line(&label));
 
         // Everything fed above is processed asynchronously by VTE, so the
         // cursor is still where the preserved history ended. That row is the
@@ -623,6 +634,10 @@ impl TerminalNotebook {
     /// signal at all otherwise (issue #236).
     pub fn mark_tab_disconnected(&self, session_id: Uuid) {
         self.disconnected_sessions.borrow_mut().insert(session_id);
+        // Nothing is connected any more: closing this tab asks nothing.
+        self.clear_session_established(session_id);
+        // The attempt, if any, is over: no spinner on a dead session's tab.
+        self.tab_loading_setter(session_id)(false);
         self.sync_vte_reconnect_item(session_id);
         if self.is_detached(session_id) {
             Self::mark_detached_window_disconnected(session_id, true);
@@ -1297,13 +1312,13 @@ impl TerminalNotebook {
         *self.tab_broadcast_membership.borrow_mut() = Some(Rc::new(provider));
     }
 
-    /// Wires the query behind the tab menu's Edit Connection and Copy
-    /// Wires the predicate the tab menu uses to decide whether the right-clicked
-    /// tab has a saved connection, so **Edit Connection…** is offered only when
-    /// there is one to edit (issue #357).
+    /// Wires the lookup behind the tab menu's connection section: it answers
+    /// `None` for a tab without a saved connection, so **Edit Connection…** is
+    /// offered only when there is one to edit, and otherwise lists that
+    /// connection's **Copy** entries (issue #357).
     pub(crate) fn set_tab_connection_menu_provider<F>(&self, provider: F)
     where
-        F: Fn(Uuid) -> bool + 'static,
+        F: Fn(Uuid) -> Option<Vec<tab_menu::TabCopyEntry>> + 'static,
     {
         *self.tab_connection_menu.borrow_mut() = Some(Rc::new(provider));
     }

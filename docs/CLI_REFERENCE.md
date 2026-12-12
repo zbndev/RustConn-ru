@@ -1,6 +1,6 @@
 # RustConnRu CLI Reference
 
-**Version 0.27.0** | Command-line interface for RustConnRu connection management
+**Version 0.27.8** | Command-line interface for RustConnRu connection management
 
 The `rustconn-cli` binary provides headless connection management from the terminal. It shares the same configuration files as the GUI (`~/.config/rustconn/`), so changes made in either tool are immediately visible to the other. The default build is the minimal headless path; desktop/client-launch and secret-management commands are enabled with optional features.
 
@@ -213,6 +213,8 @@ Options:
 | `--vnc-toolbar` | — | Floating session toolbar in the embedded viewer: `true` (default) or `false`; bare `--vnc-toolbar` = `false`. Off removes the toolbar, its reveal arrow and the split panel's corner buttons |
 | `--vnc-custom-arg` | — | Custom VNC client argument (repeatable) |
 | `--vnc-viewer` | — | Explicit VNC viewer binary for the external client, e.g. `vncviewer`, `remmina`, `gvncviewer` (VNC only). Default: auto-detect. An unavailable choice falls back to auto-detection; pass an empty string on `update` to clear it |
+| `--vnc-desktop-size` | — | How the embedded VNC client sizes the server's desktop: `fit-window` (default, follows the window), `fixed` (needs `--vnc-resolution`) or `server` (never asked). VNC only; an external viewer sizes itself |
+| `--vnc-resolution` | — | Fixed VNC desktop size as `WIDTHxHEIGHT`, e.g. `720x1280` for portrait. Implies `--vnc-desktop-size fixed` |
 | `--spice-tls` | — | Enable SPICE TLS encryption |
 | `--spice-ca-cert` | — | SPICE CA certificate path for TLS verification |
 | `--spice-skip-cert-verify` | — | Skip SPICE certificate verification (insecure) |
@@ -239,6 +241,7 @@ Options:
 | `--rdp-no-dynamic-resolution` | — | Disable dynamic desktop resizing on the external client (RDP only, `add`). For legacy servers (e.g. Windows 2008 R2) that do not support MS-RDPEDISP |
 | `--rdp-dynamic-resolution` | — | Dynamic desktop resizing on the external client: `true` (default) or `false`; bare flag = `true` (RDP only, `update`) |
 | `--rdp-smart-sizing` | — | Scale the remote screen to the window on the external client (RDP only). Mutually exclusive with dynamic resolution; when both are set, smart sizing wins. On `update` takes an optional `true`/`false` |
+| `--rdp-view-only` | — | Start the embedded RDP session in View Only mode: keyboard and mouse input are not sent, and the tab shows the View Only eye. The external client does not gate input, so it ignores this (RDP only). On `update` takes an optional `true`/`false` |
 | `--rdp-freerdp-client` | — | Explicit FreeRDP client binary for the external client, e.g. `sdl-freerdp3`, `xfreerdp3` (RDP only). Default: auto-detect. An unavailable choice falls back to auto-detection; pass an empty string on `update` to clear it |
 | `--browser-mode` | — | Web browser mode: `embedded` (default on Linux), `system`, `custom` |
 | `--javascript` | — | Enable/disable JavaScript: `true` (default) or `false`; bare `--javascript` = `false` |
@@ -603,7 +606,7 @@ can be turned off as well as on. The bare flag means `true`, as on `add`;
 `--disable-nla false` turns NLA back on. The switches:
 
 - SSH/SFTP: `--ssh-verbose`, `--x11-forwarding`, `--agent-forwarding`, `--compression`, `--mptcp`, `--elevated-enabled` (keeps the patterns and delay when off)
-- RDP: `--ignore-certificate`, `--disable-nla`, `--kerberos`, `--rdp-dynamic-resolution`, `--rdp-smart-sizing`, `--printer`, `--mptcp`, `--audio-redirect` (`false` sets the audio mode to `none` when it was `local`; a `remote` mode is left alone)
+- RDP: `--ignore-certificate`, `--disable-nla`, `--kerberos`, `--rdp-dynamic-resolution`, `--rdp-smart-sizing`, `--rdp-view-only`, `--printer`, `--mptcp`, `--audio-redirect` (`false` sets the audio mode to `none` when it was `local`; a `remote` mode is left alone)
 - VNC: `--ignore-certificate`, `--vnc-view-only`, `--vnc-no-scaling`, `--vnc-no-clipboard`, `--vnc-toolbar`, `--mptcp`
 - SPICE: `--spice-tls`, `--spice-skip-cert-verify`, `--spice-usb-redirection`, `--spice-no-clipboard`
 - Web: `--javascript`, `--accept-invalid-certs`, `--web-toolbar`, `--private-mode`

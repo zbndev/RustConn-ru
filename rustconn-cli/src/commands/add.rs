@@ -94,6 +94,7 @@ pub(super) struct AddParams<'a> {
     pub kdc_address: Option<&'a str>,
     pub rdp_no_dynamic_resolution: bool,
     pub rdp_smart_sizing: bool,
+    pub rdp_view_only: bool,
     pub keyboard_layout: Option<u32>,
     pub audio_redirect: bool,
     pub audio_mode: Option<&'a str>,
@@ -111,6 +112,8 @@ pub(super) struct AddParams<'a> {
     pub vnc_toolbar: Option<bool>,
     pub vnc_custom_arg: &'a [String],
     pub vnc_viewer: Option<&'a str>,
+    pub vnc_desktop_size: Option<&'a str>,
+    pub vnc_resolution: Option<&'a str>,
     // SPICE
     pub spice_tls: bool,
     pub spice_ca_cert: Option<&'a str>,
@@ -538,6 +541,7 @@ pub(super) fn cmd_add(config_path: Option<&Path>, params: AddParams<'_>) -> Resu
         || params.kdc_address.is_some()
         || params.rdp_no_dynamic_resolution
         || params.rdp_smart_sizing
+        || params.rdp_view_only
         || params.rdp_freerdp_client.is_some()
         || params.keyboard_layout.is_some()
         || params.audio_redirect
@@ -642,6 +646,11 @@ pub(super) fn cmd_add(config_path: Option<&Path>, params: AddParams<'_>) -> Resu
         &mut connection,
         params.rdp_display_mode,
         params.rdp_resolution,
+    )?;
+    apply_vnc_size_options(
+        &mut connection,
+        params.vnc_desktop_size,
+        params.vnc_resolution,
     )?;
 
     // Apply Web-specific settings
@@ -1600,6 +1609,9 @@ pub(super) fn apply_rdp_fields(
     if params.rdp_smart_sizing {
         cfg.smart_sizing = true;
     }
+    if params.rdp_view_only {
+        cfg.view_only = true;
+    }
     if let Some(client) = params.rdp_freerdp_client {
         cfg.freerdp_client_override = Some(client.to_string());
     }
@@ -1872,6 +1884,60 @@ pub(super) fn apply_rdp_display_options(
         return Err(CliError::Config(
             "--rdp-display-mode custom needs --rdp-resolution WIDTHxHEIGHT".to_string(),
         ));
+    }
+
+    Ok(())
+}
+
+/// Applies `--vnc-desktop-size` and `--vnc-resolution` to a VNC connection.
+///
+/// Shared by `add` and `update`, like [`apply_rdp_display_options`]. A
+/// resolution on its own implies the fixed mode; an explicit mode still wins.
+///
+/// # Errors
+/// Returns [`CliError::Config`] if the resolution is not `WIDTHxHEIGHT` with two
+/// positive integers, if `fixed` has no resolution, or if either flag is given
+/// for a non-VNC connection.
+pub(super) fn apply_vnc_size_options(
+    connection: &mut rustconn_core::models::Connection,
+    desktop_size: Option<&str>,
+    resolution: Option<&str>,
+) -> Result<(), CliError> {
+    if desktop_size.is_none() && resolution.is_none() {
+        return Ok(());
+    }
+
+    let rustconn_core::models::ProtocolConfig::Vnc(ref mut cfg) = connection.protocol_config else {
+        return Err(CliError::Config(
+            "--vnc-desktop-size and --vnc-resolution apply only to VNC connections".to_string(),
+        ));
+    };
+
+    if let Some(text) = resolution {
+        let parsed = rustconn_core::models::Resolution::parse(text).ok_or_else(|| {
+            CliError::Config(format!(
+                "--vnc-resolution expects WIDTHxHEIGHT with positive values, got {text:?}"
+            ))
+        })?;
+        cfg.resolution = Some(parsed);
+        cfg.desktop_size = rustconn_core::models::VncDesktopSize::Fixed;
+    }
+
+    if let Some(name) = desktop_size {
+        cfg.desktop_size =
+            rustconn_core::models::VncDesktopSize::from_cli_name(name).ok_or_else(|| {
+                CliError::Config(format!("unknown --vnc-desktop-size value {name:?}"))
+            })?;
+    }
+
+    if cfg.desktop_size.uses_stored_resolution() && cfg.resolution.is_none() {
+        return Err(CliError::Config(
+            "--vnc-desktop-size fixed needs --vnc-resolution WIDTHxHEIGHT".to_string(),
+        ));
+    }
+    // A stored size that nothing reads is the "1920x1080 in every profile" trap.
+    if !cfg.desktop_size.uses_stored_resolution() {
+        cfg.resolution = None;
     }
 
     Ok(())

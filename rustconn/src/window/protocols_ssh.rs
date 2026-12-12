@@ -4,7 +4,6 @@
 
 use std::rc::Rc;
 
-use gtk4::prelude::*;
 use rustconn_core::connection::{check_port, ssh_inheritance};
 use rustconn_core::jump_route::{self, JumpRoute, JumpRouteRequest};
 use rustconn_core::ssh_askpass::{self, AskpassSlot};
@@ -235,6 +234,20 @@ pub(super) fn resolved_key_file(
             rustconn_core::resolve_key_path(&p)
         })
         .map(|p| p.to_string_lossy().to_string())
+}
+
+/// The identity file a tunnel through `conn` gives `ssh -i`: what a session to
+/// `conn` would use, including the public half of a key picked from the agent.
+/// Without the agent case a tunnel through a jump host that uses an agent key
+/// ran with no `-i` at all (issue #523).
+pub(super) fn tunnel_identity_file(
+    conn: &rustconn_core::Connection,
+    groups: &[rustconn_core::ConnectionGroup],
+) -> Option<String> {
+    resolved_key_file(conn, groups).or_else(|| match &conn.protocol_config {
+        rustconn_core::ProtocolConfig::Ssh(cfg) => agent_identity_file(cfg),
+        _ => None,
+    })
 }
 
 /// Builds the SSH command pieces shared by initial connect and in-place
@@ -1269,15 +1282,12 @@ fn start_ssh_connection_unlocked(
                                 &e.to_string(),
                             );
                         }
-                        if let Some(root) = notebook_clone.widget().root()
-                            && let Some(window) = root.downcast_ref::<gtk4::Window>()
-                        {
-                            crate::toast::show_retry_toast_on_window(
-                                window,
-                                &e.to_string(),
-                                &connection_id.to_string(),
-                            );
-                        }
+                        super::session_start::report_connection_failure(
+                            &state_clone,
+                            &notebook_clone,
+                            connection_id,
+                            Some(&e.to_string()),
+                        );
                     }
                 }
             },
@@ -1951,6 +1961,9 @@ fn reconnect_ssh_after_unlock(
         // Re-assert the erase mode (issue #271): a reconnect spawns into the
         // same terminal, and nothing else restores it after a VTE reset.
         apply_ssh_erase_mode(notebook, session_id, &conn);
+        // Re-arm the Expect rules last before the spawn: after the key unlock
+        // (rule timeouts run from arming) and the password re-resolution above.
+        super::protocols::rearm_automation(state, notebook, session_id, connection_id, &conn);
         // Same auth-scoped environment as the initial launch.
         let target_askpass_script = if target_askpass_allowed {
             ssh_askpass::helper_script(AskpassSlot::Target).ok()
@@ -2295,5 +2308,40 @@ mod tests {
             panic!("resolver must not run when there are no hops")
         });
         assert!(out.is_empty());
+    }
+
+    fn ssh_connection_with_key(path: &std::path::Path) -> rustconn_core::Connection {
+        let mut conn = rustconn_core::Connection::new_ssh("jump".into(), "bastion".into(), 22);
+        if let rustconn_core::ProtocolConfig::Ssh(cfg) = &mut conn.protocol_config {
+            cfg.key_source = rustconn_core::SshKeySource::File {
+                path: path.to_path_buf(),
+            };
+        }
+        conn
+    }
+
+    #[test]
+    fn tunnel_identity_file_is_the_key_a_session_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("id_jump");
+        std::fs::write(&key, "key").unwrap();
+        let conn = ssh_connection_with_key(&key);
+        assert_eq!(
+            tunnel_identity_file(&conn, &[]),
+            Some(key.to_string_lossy().to_string())
+        );
+        assert_eq!(
+            tunnel_identity_file(&conn, &[]),
+            resolved_key_file(&conn, &[])
+        );
+    }
+
+    #[test]
+    fn tunnel_identity_file_is_none_for_a_missing_key_or_a_non_ssh_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = ssh_connection_with_key(&dir.path().join("absent"));
+        assert_eq!(tunnel_identity_file(&missing, &[]), None);
+        let rdp = rustconn_core::Connection::new_rdp("rdp".into(), "win".into(), 3389);
+        assert_eq!(tunnel_identity_file(&rdp, &[]), None);
     }
 }

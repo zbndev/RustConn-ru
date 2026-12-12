@@ -106,6 +106,41 @@ pub static DOWNLOADABLE_COMPONENTS: &[DownloadableComponent] = &[
         pinned_version: Some("1.16.2"),
         works_in_sandbox: false,
     },
+    // The WinRM client is a Ruby gem. The install needs Ruby, RubyGems and
+    // build tools already on the host (`install_gem::check_gem_env`), puts the
+    // gem and its dependencies in a private GEM_HOME and runs only natively on
+    // Linux: a Flatpak runs the host's copy and a snap cannot run it. The gem
+    // file is pinned; its dependencies are resolved by RubyGems and are not.
+    // `scripts/check-cli-versions.sh` compares `pinned_version` with RubyGems.
+    DownloadableComponent {
+        id: "evil-winrm",
+        name: "evil-winrm",
+        description: "Interactive WinRM client (needs Ruby on this system)",
+        category: ComponentCategory::ProtocolClient,
+        install_method: InstallMethod::Gem,
+        download_url: Some("https://rubygems.org/downloads/evil-winrm-4.1.gem"),
+        aarch64_url: Some("https://rubygems.org/downloads/evil-winrm-4.1.gem"),
+        native_builds: &[
+            nb(
+                NativeArch::X86_64,
+                "https://rubygems.org/downloads/evil-winrm-4.1.gem",
+            ),
+            nb(
+                NativeArch::Aarch64,
+                "https://rubygems.org/downloads/evil-winrm-4.1.gem",
+            ),
+        ],
+        checksum: ChecksumPolicy::Static(
+            "0bfa3080129c664de4a70f01477742dddf7907ade5c502afae38269e28c4f991",
+        ),
+        pip_package: None,
+        // The gem is 70 KB; its dependencies add a few MB.
+        size_hint: "~5 MB",
+        binary_name: "evil-winrm",
+        install_subdir: "evil-winrm",
+        pinned_version: Some("4.1"),
+        works_in_sandbox: false,
+    },
     // Zero Trust CLIs
     DownloadableComponent {
         id: "aws",
@@ -463,7 +498,7 @@ impl DownloadableComponent {
             ChecksumPolicy::Static(_) | ChecksumPolicy::Published
         ) && matches!(
             self.install_method,
-            InstallMethod::Download | InstallMethod::CustomScript
+            InstallMethod::Download | InstallMethod::CustomScript | InstallMethod::Gem
         ) && self.native_build_for(os, arch).is_some()
     }
 

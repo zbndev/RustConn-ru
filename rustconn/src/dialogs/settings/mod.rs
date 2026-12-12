@@ -108,12 +108,14 @@ pub struct SettingsDialog {
     allow_osc52_clipboard_check: adw::SwitchRow,
     right_click_pastes_check: adw::SwitchRow,
     right_click_menu_when_captured_check: adw::SwitchRow,
+    disable_app_mouse_capture_check: adw::SwitchRow,
     show_scrollbar_check: adw::SwitchRow,
     local_shell_command_entry: Entry,
     close_on_clean_exit_check: adw::SwitchRow,
     option_is_meta_check: adw::SwitchRow,
     keep_history_on_reconnect_check: adw::SwitchRow,
     confirm_multiline_paste_check: adw::SwitchRow,
+    builtin_compose_check: adw::SwitchRow,
     // Logging settings
     logging_enabled_row: adw::SwitchRow,
     log_dir_entry: Entry,
@@ -175,6 +177,8 @@ pub struct SettingsDialog {
     hide_split_pane_hover_controls: adw::SwitchRow,
     // Show "Close to the Left"/"Close to the Right" in the tab menu (opt-in)
     show_directional_tab_close: adw::SwitchRow,
+    // Ask before closing a tab whose session is connected (issue #505)
+    confirm_close_connected_tab: adw::SwitchRow,
     // GSK renderer preference; applies from the next start (issue #274)
     renderer_row: adw::ComboRow,
     // Sidebar row vertical spacing slider (issue #379)
@@ -270,12 +274,14 @@ impl SettingsDialog {
             allow_osc52_clipboard_check,
             right_click_pastes_check,
             right_click_menu_when_captured_check,
+            disable_app_mouse_capture_check,
             show_scrollbar_check,
             local_shell_command_entry,
             close_on_clean_exit_check,
             option_is_meta_check,
             keep_history_on_reconnect_check,
             confirm_multiline_paste_check,
+            builtin_compose_check,
         ) = create_terminal_page();
         mark("terminal_page");
 
@@ -319,6 +325,7 @@ impl SettingsDialog {
             show_split_pane_labels,
             hide_split_pane_hover_controls,
             show_directional_tab_close,
+            confirm_close_connected_tab,
             reveal_toolbar_on_hover,
             session_toolbar_handle_position,
             open_tunnelled_browser_in_embedded,
@@ -756,12 +763,14 @@ impl SettingsDialog {
             allow_osc52_clipboard_check,
             right_click_pastes_check,
             right_click_menu_when_captured_check,
+            disable_app_mouse_capture_check,
             show_scrollbar_check,
             local_shell_command_entry,
             close_on_clean_exit_check,
             option_is_meta_check,
             keep_history_on_reconnect_check,
             confirm_multiline_paste_check,
+            builtin_compose_check,
             logging_enabled_row,
             log_dir_entry,
             retention_spin,
@@ -797,6 +806,7 @@ impl SettingsDialog {
             show_split_pane_labels,
             hide_split_pane_hover_controls,
             show_directional_tab_close,
+            confirm_close_connected_tab,
             reveal_toolbar_on_hover,
             session_toolbar_handle_position,
             renderer_row,
@@ -1333,12 +1343,14 @@ impl SettingsDialog {
             &self.allow_osc52_clipboard_check,
             &self.right_click_pastes_check,
             &self.right_click_menu_when_captured_check,
+            &self.disable_app_mouse_capture_check,
             &self.show_scrollbar_check,
             &self.local_shell_command_entry,
             &self.close_on_clean_exit_check,
             &self.option_is_meta_check,
             &self.keep_history_on_reconnect_check,
             &self.confirm_multiline_paste_check,
+            &self.builtin_compose_check,
             &settings.terminal,
         );
 
@@ -1385,6 +1397,7 @@ impl SettingsDialog {
             &self.show_split_pane_labels,
             &self.hide_split_pane_hover_controls,
             &self.show_directional_tab_close,
+            &self.confirm_close_connected_tab,
             &self.reveal_toolbar_on_hover,
             &self.session_toolbar_handle_position,
             &self.open_tunnelled_browser_in_embedded,
@@ -1492,12 +1505,14 @@ impl SettingsDialog {
         let right_click_pastes_check_clone = self.right_click_pastes_check.clone();
         let right_click_menu_when_captured_check_clone =
             self.right_click_menu_when_captured_check.clone();
+        let disable_app_mouse_capture_check_clone = self.disable_app_mouse_capture_check.clone();
         let show_scrollbar_check_clone = self.show_scrollbar_check.clone();
         let local_shell_command_entry_clone = self.local_shell_command_entry.clone();
         let close_on_clean_exit_check_clone = self.close_on_clean_exit_check.clone();
         let option_is_meta_check_clone = self.option_is_meta_check.clone();
         let keep_history_on_reconnect_check_clone = self.keep_history_on_reconnect_check.clone();
         let confirm_multiline_paste_check_clone = self.confirm_multiline_paste_check.clone();
+        let builtin_compose_check_clone = self.builtin_compose_check.clone();
 
         // Logging controls
         let logging_enabled_row_clone = self.logging_enabled_row.clone();
@@ -1596,6 +1611,7 @@ impl SettingsDialog {
         let show_split_pane_labels_clone = self.show_split_pane_labels.clone();
         let hide_split_pane_hover_controls_clone = self.hide_split_pane_hover_controls.clone();
         let show_directional_tab_close_clone = self.show_directional_tab_close.clone();
+        let confirm_close_connected_tab_clone = self.confirm_close_connected_tab.clone();
         let reveal_toolbar_on_hover_clone = self.reveal_toolbar_on_hover.clone();
         let session_toolbar_handle_position_clone = self.session_toolbar_handle_position.clone();
         let renderer_row_clone = self.renderer_row.clone();
@@ -1667,12 +1683,14 @@ impl SettingsDialog {
                 &allow_osc52_clipboard_check_clone,
                 &right_click_pastes_check_clone,
                 &right_click_menu_when_captured_check_clone,
+                &disable_app_mouse_capture_check_clone,
                 &show_scrollbar_check_clone,
                 &local_shell_command_entry_clone,
                 &close_on_clean_exit_check_clone,
                 &option_is_meta_check_clone,
                 &keep_history_on_reconnect_check_clone,
                 &confirm_multiline_paste_check_clone,
+                &builtin_compose_check_clone,
                 log_timestamps_check_clone.is_active(),
                 settings_clone.borrow().terminal.max_scrollback_on_reconnect,
             );
@@ -1835,6 +1853,7 @@ impl SettingsDialog {
                 &show_split_pane_labels_clone,
                 &hide_split_pane_hover_controls_clone,
                 &show_directional_tab_close_clone,
+                &confirm_close_connected_tab_clone,
                 &reveal_toolbar_on_hover_clone,
                 &session_toolbar_handle_position_clone,
                 &open_tunnelled_browser_in_embedded_clone,

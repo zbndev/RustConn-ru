@@ -26,6 +26,7 @@
 //! [`ToolbarAutoHide`](crate::embedded_toolbar_overflow::ToolbarAutoHide).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -66,6 +67,7 @@ pub(crate) enum BarAction {
     Paste,
     SaveFiles,
     FitResolution,
+    ActualSize,
     ViewOnly,
 }
 
@@ -88,15 +90,21 @@ impl SessionProtocol {
                 BarAction::Paste,
                 BarAction::SaveFiles,
                 BarAction::FitResolution,
+                BarAction::ActualSize,
                 BarAction::ViewOnly,
             ],
-            Self::Vnc => &[BarAction::Copy, BarAction::Paste, BarAction::ViewOnly],
+            Self::Vnc => &[
+                BarAction::Copy,
+                BarAction::Paste,
+                BarAction::ActualSize,
+                BarAction::ViewOnly,
+            ],
         }
     }
 
     /// The bar actions that fold into the More menu on a narrow viewer, the
-    /// first to fold first. View Only and More are never folded: View Only is
-    /// a state the operator must see at a glance.
+    /// first to fold first. View Only, Actual Size and More are never folded:
+    /// both toggles are states the operator must see at a glance.
     pub(crate) const fn collapse_order(self) -> &'static [BarAction] {
         match self {
             Self::Rdp => &[
@@ -134,15 +142,15 @@ impl BarAction {
     }
 
     /// Name of the `session-toolbar` action that stands in for the button in
-    /// the More menu once the button is folded. `None` for View Only, which is
-    /// never folded.
+    /// the More menu once the button is folded. `None` for View Only and Actual
+    /// Size, which are never folded.
     const fn action_name(self) -> Option<&'static str> {
         match self {
             Self::Copy => Some("copy"),
             Self::Paste => Some("paste"),
             Self::SaveFiles => Some("save-files"),
             Self::FitResolution => Some("fit-resolution"),
-            Self::ViewOnly => None,
+            Self::ActualSize | Self::ViewOnly => None,
         }
     }
 }
@@ -217,6 +225,7 @@ pub(crate) struct SessionToolbar {
     paste_button: Button,
     save_files_button: Button,
     fit_resolution_button: Button,
+    actual_size_button: ToggleButton,
     view_only_button: ToggleButton,
     more_button: MenuButton,
     /// Never on the bar: the More menu's "Send Ctrl+Alt+Del" clicks it, so the
@@ -236,10 +245,13 @@ pub(crate) struct SessionToolbar {
     admin_menu: gio::Menu,
     /// Action groups whose every action is the operator's input, by the name
     /// they are inserted under; disabled while View Only is on.
-    input_groups: RefCell<Vec<(&'static str, gio::SimpleActionGroup)>>,
+    /// Each group keeps the enabled state its actions had before View Only,
+    /// so leaving it restores exactly that (empty while View Only is off).
+    input_groups: RefCell<Vec<InputGroup>>,
     view_only: Cell<bool>,
     /// Whether the session is connected; Send Ctrl+Alt+Del needs both this
-    /// and View Only off.
+    /// and View Only off. False until the viewer reports `Connected`, so the
+    /// action stays off while the session is still connecting.
     connected: Cell<bool>,
     collapsed: Cell<usize>,
     last_width: Cell<i32>,
@@ -281,6 +293,9 @@ impl SessionToolbar {
         // rather than pushing the bar past the viewer's edge.
         let status_label = Label::new(None);
         status_label.set_visible(false);
+        // A status role is a polite live region: a screen reader speaks the
+        // text when it changes, as it does for the playback status label.
+        status_label.set_accessible_role(gtk4::AccessibleRole::Status);
         status_label.set_margin_start(6);
         status_label.set_margin_end(6);
         status_label.add_css_class("dim-label");
@@ -315,6 +330,9 @@ impl SessionToolbar {
             &i18n("Fit resolution to window"),
             &i18n("Fit resolution to window"),
         );
+
+        // Fit and 1:1 for the frame; never folded, like View Only.
+        let actual_size_button = actual_size_toggle();
 
         // The eye is the one the tab and the split-pane header show for View
         // Only; the state is the button's pressed look (and the pressed state
@@ -396,9 +414,9 @@ impl SessionToolbar {
         // buttons from the remote desktop (PR #488). They sit on the side the
         // reveal handle does, top centre by default, away from the remote
         // window's minimise/maximise/close in its top corners.
-        let halign = physical_halign(crate::embedded_toolbar_overflow::handle_halign(
+        let halign = crate::embedded_toolbar_overflow::toolbar_halign(
             crate::app::session_toolbar_handle_position(),
-        ));
+        );
         revealer.set_halign(halign);
         bar.set_halign(halign);
         revealer.set_child(Some(&bar));
@@ -413,6 +431,7 @@ impl SessionToolbar {
             paste_button,
             save_files_button,
             fit_resolution_button,
+            actual_size_button,
             view_only_button,
             more_button,
             ctrl_alt_del_button,
@@ -425,7 +444,7 @@ impl SessionToolbar {
             admin_menu: gio::Menu::new(),
             input_groups: RefCell::new(Vec::new()),
             view_only: Cell::new(false),
-            connected: Cell::new(true),
+            connected: Cell::new(false),
             collapsed: Cell::new(0),
             last_width: Cell::new(0),
         });
@@ -436,6 +455,9 @@ impl SessionToolbar {
         }
         toolbar.bar.append(&toolbar.more_button);
         toolbar.set_windows_tools_visible(true);
+        // Starts disconnected: the button is sensitive until told otherwise,
+        // and a viewer only calls set_connected when the state changes.
+        toolbar.update_ctrl_alt_del();
         toolbar
     }
 
@@ -459,6 +481,23 @@ impl SessionToolbar {
 
     pub(crate) fn paste_button(&self) -> &Button {
         &self.paste_button
+    }
+
+    pub(crate) fn actual_size_button(&self) -> &ToggleButton {
+        &self.actual_size_button
+    }
+
+    /// Fit Resolution asks the server for a size; at Actual Size the window
+    /// does not set the size, so the button is off and says why.
+    pub(crate) fn set_actual_size_active(&self, actual_size: bool) {
+        self.fit_resolution_button.set_sensitive(!actual_size);
+        let base = i18n("Fit resolution to window");
+        let reason = i18n("Unavailable at actual size");
+        self.fit_resolution_button
+            .set_tooltip_text(Some(&tooltip_with_reason(
+                &base,
+                actual_size.then_some(reason.as_str()),
+            )));
     }
 
     pub(crate) fn view_only_button(&self) -> &ToggleButton {
@@ -492,6 +531,15 @@ impl SessionToolbar {
         drawing_area.connect_resize(move |_, width, _| {
             if let Some(toolbar) = weak.upgrade() {
                 toolbar.relayout_for(width);
+            }
+        });
+
+        // The `.compact` class resizes the buttons, so the bar needs another
+        // layout pass although the viewer kept its width.
+        let weak = Rc::downgrade(self);
+        crate::embedded_toolbar_overflow::watch_compact_class(&self.bar, move || {
+            if let Some(toolbar) = weak.upgrade() {
+                toolbar.relayout();
             }
         });
 
@@ -538,13 +586,17 @@ impl SessionToolbar {
             self.bar_widget(*action).set_sensitive(!active);
         }
         self.update_ctrl_alt_del();
-        for (_, group) in self.input_groups.borrow().iter() {
-            set_group_enabled(group, !active);
+        for entry in self.input_groups.borrow_mut().iter_mut() {
+            if active {
+                entry.disable();
+            } else {
+                entry.restore();
+            }
         }
     }
 
-    /// Mirrors the connection state: Send Ctrl+Alt+Del goes insensitive while
-    /// the session is disconnected, as the old bar hid its button then.
+    /// Mirrors the connection state: Send Ctrl+Alt+Del is insensitive until
+    /// the session is connected, and again once it is disconnected.
     ///
     /// Presentation only, like [`set_view_only`](Self::set_view_only).
     pub(crate) fn set_connected(&self, connected: bool) {
@@ -562,10 +614,17 @@ impl SessionToolbar {
     /// again under the same `key` (RDP rebuilds its user-script group with the
     /// Scripts menu) replaces the old one. The current mode applies at once.
     pub(crate) fn track_input_actions(&self, key: &'static str, group: &gio::SimpleActionGroup) {
-        set_group_enabled(group, !self.view_only.get());
+        let mut entry = InputGroup {
+            key,
+            group: group.clone(),
+            saved: HashMap::new(),
+        };
+        if self.view_only.get() {
+            entry.disable();
+        }
         let mut groups = self.input_groups.borrow_mut();
-        groups.retain(|(name, _)| *name != key);
-        groups.push((key, group.clone()));
+        groups.retain(|existing| existing.key != key);
+        groups.push(entry);
     }
 
     /// Shows or hides the RDP Scripts and Windows Admin Tools submenus, which
@@ -602,8 +661,8 @@ impl SessionToolbar {
         self.input_groups
             .borrow()
             .iter()
-            .find(|(key, _)| *key == group)
-            .is_some_and(|(_, actions)| actions.is_action_enabled(name))
+            .find(|entry| entry.key == group)
+            .is_some_and(|entry| entry.group.is_action_enabled(name))
     }
 
     fn bar_widget(&self, action: BarAction) -> Widget {
@@ -612,6 +671,7 @@ impl SessionToolbar {
             BarAction::Paste => self.paste_button.clone().upcast(),
             BarAction::SaveFiles => self.save_files_button.clone().upcast(),
             BarAction::FitResolution => self.fit_resolution_button.clone().upcast(),
+            BarAction::ActualSize => self.actual_size_button.clone().upcast(),
             BarAction::ViewOnly => self.view_only_button.clone().upcast(),
         }
     }
@@ -730,9 +790,27 @@ impl SessionToolbar {
                 .label()
                 .map_or_else(|| i18n("Save Files"), String::from),
             BarAction::FitResolution => i18n("Fit Resolution to Window"),
+            BarAction::ActualSize => i18n("Actual Size"),
             BarAction::ViewOnly => i18n("View Only"),
         }
     }
+}
+
+/// The Actual Size toggle of the RDP, VNC and Web toolbars: one icon, tooltip
+/// and accessible name for all three. Pressed: the remote screen or the page at
+/// 1:1, scrolled instead of scaled. Released: Fit.
+///
+/// "Fit" stays out of the name: "Fit Resolution to Window" sits beside it and is
+/// another action, one that changes the size on the server.
+pub(crate) fn actual_size_toggle() -> ToggleButton {
+    let toggle = ToggleButton::new();
+    toggle.set_icon_name("zoom-original-symbolic");
+    toggle.add_css_class("flat");
+    toggle.set_tooltip_text(Some(&i18n(
+        "Show at actual size and scroll instead of scaling",
+    )));
+    toggle.update_property(&[gtk4::accessible::Property::Label(&i18n("Actual Size"))]);
+    toggle
 }
 
 /// A flat icon-only button with its tooltip and its accessible label.
@@ -761,14 +839,44 @@ fn add_click_action(group: &gio::SimpleActionGroup, name: &str, button: &Button)
     group.add_action(&action);
 }
 
-fn set_group_enabled(group: &gio::SimpleActionGroup, enabled: bool) {
-    for name in group.list_actions() {
-        if let Some(action) = group
-            .lookup_action(&name)
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_enabled(enabled);
+/// An action group tracked by [`SessionToolbar::track_input_actions`].
+struct InputGroup {
+    key: &'static str,
+    group: gio::SimpleActionGroup,
+    /// Enabled state of each action before View Only disabled it.
+    saved: HashMap<String, bool>,
+}
+
+impl InputGroup {
+    /// Remembers every action's enabled state, then disables them. A second
+    /// call while already disabled keeps the first snapshot.
+    fn disable(&mut self) {
+        if !self.saved.is_empty() {
+            return;
         }
+        for name in self.group.list_actions() {
+            if let Some(action) = self.simple_action(&name) {
+                self.saved.insert(name.to_string(), action.is_enabled());
+                action.set_enabled(false);
+            }
+        }
+    }
+
+    /// Puts each action back to the state it had before View Only. An action
+    /// added to the group meanwhile has no snapshot and becomes enabled.
+    fn restore(&mut self) {
+        for name in self.group.list_actions() {
+            if let Some(action) = self.simple_action(&name) {
+                action.set_enabled(self.saved.get(name.as_str()).copied().unwrap_or(true));
+            }
+        }
+        self.saved.clear();
+    }
+
+    fn simple_action(&self, name: &str) -> Option<gio::SimpleAction> {
+        self.group
+            .lookup_action(name)
+            .and_downcast::<gio::SimpleAction>()
     }
 }
 
@@ -779,21 +887,6 @@ fn natural_width(widget: &Widget) -> i32 {
     }
     let (_, natural, _, _) = widget.measure(Orientation::Horizontal, -1);
     natural
-}
-
-/// Turns the handle's logical side into the physical one, as the handle
-/// itself does by pinning its direction to left-to-right: "top left" stays on
-/// the left in a right-to-left locale. The bar keeps the locale's direction
-/// for its buttons, so only its side is swapped here.
-fn physical_halign(align: gtk4::Align) -> gtk4::Align {
-    if Widget::default_direction() != gtk4::TextDirection::Rtl {
-        return align;
-    }
-    match align {
-        gtk4::Align::Start => gtk4::Align::End,
-        gtk4::Align::End => gtk4::Align::Start,
-        other => other,
-    }
 }
 
 #[cfg(test)]
@@ -813,7 +906,12 @@ mod tests {
                 .collect();
             assert_eq!(
                 shared,
-                [BarAction::Copy, BarAction::Paste, BarAction::ViewOnly],
+                [
+                    BarAction::Copy,
+                    BarAction::Paste,
+                    BarAction::ActualSize,
+                    BarAction::ViewOnly
+                ],
                 "{protocol:?}"
             );
             assert_eq!(
@@ -829,13 +927,15 @@ mod tests {
         for protocol in BOTH {
             let order = protocol.collapse_order();
             assert!(!order.contains(&BarAction::ViewOnly), "{protocol:?}");
+            assert!(!order.contains(&BarAction::ActualSize), "{protocol:?}");
             for action in order {
                 assert!(protocol.bar_actions().contains(action), "{protocol:?}");
                 assert!(action.action_name().is_some(), "{protocol:?}: {action:?}");
             }
             for action in protocol.bar_actions() {
                 assert!(
-                    *action == BarAction::ViewOnly || order.contains(action),
+                    matches!(action, BarAction::ViewOnly | BarAction::ActualSize)
+                        || order.contains(action),
                     "{protocol:?}: {action:?} can neither fold nor stay"
                 );
             }
@@ -1009,6 +1109,7 @@ mod tests {
             .lookup_action("ctrl-alt-del")
             .expect("the menu's Ctrl+Alt+Del action exists");
         let reason = i18n("Unavailable while View Only is on");
+        toolbar.set_connected(true);
 
         toolbar.set_view_only(true);
         assert!(!toolbar.paste_button().is_sensitive());
@@ -1041,6 +1142,16 @@ mod tests {
         assert!(ctrl_alt_del.is_enabled());
         assert!(input.is_enabled());
         assert!(late_action.is_enabled());
+
+        // An action that was disabled before View Only stays disabled after.
+        let off = gio::SimpleAction::new("off", None);
+        off.set_enabled(false);
+        group.add_action(&off);
+        toolbar.track_input_actions("test", &group);
+        toolbar.set_view_only(true);
+        toolbar.set_view_only(false);
+        assert!(input.is_enabled());
+        assert!(!off.is_enabled());
     }
 
     #[test]
@@ -1050,8 +1161,11 @@ mod tests {
             return;
         }
         let toolbar = SessionToolbar::vnc();
-        assert!(toolbar.menu_action_enabled("session-toolbar.ctrl-alt-del"));
+        // Off from the start: the session is still connecting.
+        assert!(!toolbar.menu_action_enabled("session-toolbar.ctrl-alt-del"));
 
+        toolbar.set_connected(true);
+        assert!(toolbar.menu_action_enabled("session-toolbar.ctrl-alt-del"));
         toolbar.set_connected(false);
         assert!(!toolbar.menu_action_enabled("session-toolbar.ctrl-alt-del"));
         // Leaving View Only while disconnected does not re-enable it.
@@ -1107,6 +1221,8 @@ mod tests {
         assert!(!toolbar.actions.is_action_enabled("copy"));
         toolbar.copy_button().set_sensitive(true);
         assert!(toolbar.actions.is_action_enabled("copy"));
+        // A disabled action ignores activation, and Ctrl+Alt+Del needs a session.
+        toolbar.set_connected(true);
         for name in ["copy", "paste", "ctrl-alt-del", "fit-resolution"] {
             toolbar.actions.activate_action(name, None);
         }

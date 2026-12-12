@@ -163,6 +163,13 @@ pub struct TerminalSettings {
     /// unanswered, so the local clipboard cannot be exfiltrated this way.
     #[serde(default)]
     pub allow_osc52_clipboard: bool,
+    /// Strip the DECSET sequences with which a program turns mouse reporting
+    /// on (`CSI ? 1000 ; … h` and the related modes) from the PTY output, so
+    /// the program never captures the mouse and the terminal keeps drag
+    /// selection, right-click and wheel scrolling for itself. Off by default:
+    /// tmux with mouse on and clickable TUIs need the capture to work.
+    #[serde(default)]
+    pub disable_app_mouse_capture: bool,
     /// Right-click pastes the clipboard immediately (xterm-style), opt-in.
     ///
     /// Off by default: a right-click shows VTE's native context menu (Copy,
@@ -252,6 +259,18 @@ pub struct TerminalSettings {
     /// straight to the terminal as before.
     #[serde(default = "default_true")]
     pub confirm_multiline_paste: bool,
+    /// Let GTK compose dead keys and Compose sequences itself instead of the
+    /// desktop's input method, opt-in, Linux only (issue #486).
+    ///
+    /// Plasma Keyboard composes nothing for a field that says it is a
+    /// terminal, which every VTE terminal does, and GTK 4.20 and later leaves
+    /// composing to the input method under Wayland, so `¨` then `o` types `o`.
+    /// When `true`, the application sets `gtk-im-module` to `simple`, which
+    /// composes in GTK. That turns off IBus and Fcitx (CJK input) for the whole
+    /// application, so it stays off by default. A `GTK_IM_MODULE` in the
+    /// environment takes precedence over the setting. Ignored on macOS.
+    #[serde(default)]
+    pub builtin_compose: bool,
 }
 
 fn default_font_family() -> String {
@@ -338,6 +357,7 @@ impl Default for TerminalSettings {
             sftp_use_mc: default_sftp_use_mc(),
             copy_on_select: false,
             allow_osc52_clipboard: false,
+            disable_app_mouse_capture: false,
             right_click_pastes: false,
             right_click_menu_when_captured: false,
             show_scrollbar: default_show_scrollbar(),
@@ -347,6 +367,7 @@ impl Default for TerminalSettings {
             close_on_clean_exit: false,
             option_is_meta: false,
             confirm_multiline_paste: true,
+            builtin_compose: false,
         }
     }
 }
@@ -1379,6 +1400,16 @@ pub struct UiSettings {
     /// exists rather than by a preference.
     #[serde(default)]
     pub show_directional_tab_close: bool,
+    /// Ask before closing a tab whose session is connected (issue #505).
+    ///
+    /// Default `true`: ending a live session by a stray click or Ctrl+W loses
+    /// the work in it, and the window's own quit already asks. A config written
+    /// before the key existed therefore also gets the question; the setting is
+    /// the way to turn it off. Applies to the main window's tab bar. A tab still
+    /// connecting, a disconnected one, a local shell and a close the application
+    /// makes itself (Disconnect, a finished script) never ask.
+    #[serde(default = "default_true")]
+    pub confirm_close_connected_tab: bool,
     /// Remember keyboard passthrough state across restarts.
     ///
     /// Automatically capture system keyboard shortcuts (such as Alt+Tab and
@@ -1431,11 +1462,6 @@ impl UiSettings {
 
         // Trim to max size
         self.search_history.truncate(MAX_SEARCH_HISTORY_ENTRIES);
-    }
-
-    /// Clears the search history
-    pub fn clear_search_history(&mut self) {
-        self.search_history.clear();
     }
 }
 
@@ -1512,6 +1538,7 @@ impl Default for UiSettings {
             show_split_pane_labels: true,
             hide_split_pane_hover_controls: false,
             show_directional_tab_close: false,
+            confirm_close_connected_tab: true,
             keyboard_passthrough: false,
             remote_desktop_auto_capture_shortcuts: false,
         }
@@ -2496,6 +2523,15 @@ mod tests {
         assert!(!TerminalSettings::default().allow_osc52_clipboard);
     }
 
+    /// `false`, because tmux with mouse on and clickable TUIs need the capture
+    /// to reach them; taking the mouse away from every program is a choice.
+    #[test]
+    fn disable_app_mouse_capture_defaults_to_false() {
+        use super::TerminalSettings;
+
+        assert!(!TerminalSettings::default().disable_app_mouse_capture);
+    }
+
     /// A config written before the field existed must still parse, and must load
     /// with OSC 52 off — the behaviour those users already have.
     #[test]
@@ -2597,6 +2633,26 @@ mod tests {
         let explicit_on: UiSettings = toml::from_str("show_directional_tab_close = true")
             .expect("a config with the key must parse");
         assert!(explicit_on.show_directional_tab_close);
+    }
+
+    /// The close confirmation is on by default, also for a config written before
+    /// the key existed, and an explicit off is kept.
+    #[test]
+    fn confirm_close_connected_tab_default_on_and_explicit_false_is_kept() {
+        assert!(UiSettings::default().confirm_close_connected_tab);
+
+        let without_key: UiSettings = toml::from_str(r#"color_scheme = "system""#)
+            .expect("a config without the key must parse");
+        assert!(without_key.confirm_close_connected_tab);
+
+        let explicit_off: UiSettings = toml::from_str("confirm_close_connected_tab = false")
+            .expect("a config with the key must parse");
+        assert!(!explicit_off.confirm_close_connected_tab);
+
+        let round_trip: UiSettings =
+            toml::from_str(&toml::to_string(&explicit_off).expect("serialises"))
+                .expect("round trip");
+        assert!(!round_trip.confirm_close_connected_tab);
     }
 
     /// The persisted spelling is part of the config format: renaming a variant
@@ -2880,6 +2936,25 @@ mod tests {
         let enabled: UiSettings = toml::from_str("auto_hide_sidebar_on_connect = true\n")
             .expect("a stored value must parse");
         assert!(enabled.auto_hide_sidebar_on_connect);
+    }
+
+    /// Issue #486: a config predating `builtin_compose` loads with it off, and
+    /// an explicit `true` survives a save and a load.
+    #[test]
+    fn builtin_compose_round_trips_through_toml() {
+        use crate::config::TerminalSettings;
+
+        let without_key: TerminalSettings =
+            toml::from_str("font_size = 11\n").expect("a [terminal] table without the key");
+        assert!(!without_key.builtin_compose);
+
+        let on = TerminalSettings {
+            builtin_compose: true,
+            ..Default::default()
+        };
+        let text = toml::to_string(&on).expect("terminal settings serialise");
+        let back: TerminalSettings = toml::from_str(&text).expect("and parse back");
+        assert!(back.builtin_compose);
     }
 
     /// Issue #3: an unset or out-of-range saved width resets to the default

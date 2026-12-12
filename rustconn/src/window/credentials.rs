@@ -680,6 +680,9 @@ impl MainWindow {
                                                 state_ref.settings_mut().secrets.kdbx_password =
                                                     Some(password);
                                             }
+                                            // Secret global variables the locked
+                                            // database could not answer are asked again.
+                                            crate::vault_ops::forget_global_secret_misses();
 
                                             // Retry credential resolution — now kdbx_password
                                             // is available and the lookup will succeed.
@@ -805,7 +808,8 @@ impl MainWindow {
             };
             let conn = conn.clone();
             drop(state_ref);
-            let globals = super::protocols::resolve_globals_with_ask(&state, connection_id);
+            // The scan looks for prompts only; no secret is read for it (issue #516).
+            let globals = super::protocols::globals_for_ask_scan(&state, connection_id);
             super::protocols::collect_connection_ask_requests(&conn, &globals)
         };
 
@@ -1070,15 +1074,14 @@ impl MainWindow {
                                     &e.to_string(),
                                 );
                             }
-                            if let Some(root) = notebook_clone.widget().root()
-                                && let Some(window) = root.downcast_ref::<gtk4::Window>()
-                            {
-                                crate::toast::show_retry_toast_on_window(
-                                    window,
-                                    &crate::i18n::i18n("Connection failed. Host unreachable."),
-                                    &connection_id.to_string(),
-                                );
-                            }
+                            // The port check's own text: which port, which host,
+                            // and refused or timed out.
+                            super::session_start::report_connection_failure(
+                                &state_clone,
+                                &notebook_clone,
+                                connection_id,
+                                Some(&e.to_string()),
+                            );
                         }
                     }
                 },
@@ -1306,15 +1309,14 @@ impl MainWindow {
                                     &e.to_string(),
                                 );
                             }
-                            if let Some(root) = notebook_clone.widget().root()
-                                && let Some(window) = root.downcast_ref::<gtk4::Window>()
-                            {
-                                crate::toast::show_retry_toast_on_window(
-                                    window,
-                                    &crate::i18n::i18n("Connection failed. Host unreachable."),
-                                    &connection_id.to_string(),
-                                );
-                            }
+                            // The port check's own text: which port, which host,
+                            // and refused or timed out.
+                            super::session_start::report_connection_failure(
+                                &state_clone,
+                                &notebook_clone,
+                                connection_id,
+                                Some(&e.to_string()),
+                            );
                         }
                     }
                 },

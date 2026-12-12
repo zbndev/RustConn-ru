@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use rustconn_core::connection::{automation_inheritance, check_port, ssh_inheritance};
+use rustconn_core::connection::{automation_inheritance, check_port};
 use rustconn_core::models::AutomationConfig;
 use rustconn_core::shell_escape::try_escape_path;
 use rustconn_core::variables::{Variable, VariableManager, VariableScope};
@@ -97,8 +97,7 @@ fn append_elevated_rules(conn: &rustconn_core::Connection, automation: &mut Auto
 /// substitution builder loads this list — makes them resolve everywhere a
 /// `${...}` reference is expanded (host, username, custom command, Expect
 /// responses). When the connection has no ASK answers this returns exactly what
-/// [`crate::state::resolve_global_variables`] returns, so non-ASK connections
-/// are unaffected.
+/// [`connection_globals`] returns, so non-ASK connections are unaffected.
 pub(super) fn resolve_globals_with_ask(
     state: &SharedAppState,
     connection_id: Uuid,
@@ -106,7 +105,138 @@ pub(super) fn resolve_globals_with_ask(
     let Ok(state_ref) = state.try_borrow() else {
         return Vec::new();
     };
-    let mut vars = crate::state::resolve_global_variables(state_ref.settings());
+    let mut vars = match state_ref.get_connection(connection_id) {
+        Some(conn) => connection_globals(&state_ref, conn),
+        None => crate::state::resolve_global_variables_for(
+            state_ref.settings(),
+            &std::collections::BTreeSet::new(),
+        ),
+    };
+    vars.extend(state_ref.ask_answers(connection_id).iter().cloned());
+    vars
+}
+
+/// The strings a connection substitutes at connect time that
+/// [`collect_connection_ask_requests`] scans for `@ask:` prompts: the host, the
+/// username, an SSH startup command, a Custom Command template, and each
+/// enabled Expect-rule response of `automation`.
+///
+/// Kept in one place so a new substituted field is one line here, not a missed
+/// prompt.
+pub(super) fn connection_substitution_sources(
+    conn: &rustconn_core::Connection,
+    automation: &AutomationConfig,
+) -> Vec<String> {
+    let mut sources: Vec<String> = Vec::new();
+    sources.push(conn.host.clone());
+    if let Some(user) = &conn.username {
+        sources.push(user.clone());
+    }
+    match &conn.protocol_config {
+        rustconn_core::ProtocolConfig::Ssh(cfg) | rustconn_core::ProtocolConfig::Sftp(cfg) => {
+            if let Some(startup) = &cfg.startup_command {
+                sources.push(startup.clone());
+            }
+        }
+        rustconn_core::ProtocolConfig::ZeroTrust(zt) => {
+            if let rustconn_core::models::ZeroTrustProviderConfig::Generic(g) = &zt.provider_config
+            {
+                sources.push(g.command_template.clone());
+            }
+        }
+        _ => {}
+    }
+    for rule in &automation.expect_rules {
+        if rule.enabled {
+            sources.push(rule.response.clone());
+        }
+    }
+    sources
+}
+
+/// Every string of a connection that can reference a global variable: the
+/// [`connection_substitution_sources`] plus the RDP domain, the pre-connect and
+/// post-disconnect task commands, and the Web connection's SOCKS password
+/// variable (a bare name, so it is wrapped as `${name}`).
+///
+/// This decides which secret global variables a connect reads from the vault.
+/// A field that substitutes variables but is missing here would see an empty
+/// secret, so a new substituted field goes in this list.
+fn connection_reference_sources(
+    conn: &rustconn_core::Connection,
+    automation: &AutomationConfig,
+) -> Vec<String> {
+    let mut sources = connection_substitution_sources(conn, automation);
+    sources.extend(conn.domain.iter().cloned());
+    sources.extend(conn.pre_connect_task.iter().map(|t| t.command.clone()));
+    sources.extend(conn.post_disconnect_task.iter().map(|t| t.command.clone()));
+    if let rustconn_core::ProtocolConfig::Web(web) = &conn.protocol_config {
+        sources.extend(
+            web.socks_proxy_password_variable
+                .iter()
+                .map(|name| format!("${{{name}}}")),
+        );
+    }
+    sources
+}
+
+/// The global variables with the secrets that `texts` reference restored from
+/// the vault; no other secret is read (issue #516).
+///
+/// `known` are the extra variables (a connection's local ones) whose values can
+/// reference a global in turn.
+pub(super) fn globals_for_texts<'a>(
+    state_ref: &crate::state::AppState,
+    texts: impl IntoIterator<Item = &'a str>,
+    known: &[Variable],
+) -> Vec<Variable> {
+    let settings = state_ref.settings();
+    let mut all = settings.global_variables.clone();
+    all.extend_from_slice(known);
+    let wanted = rustconn_core::variables::referenced_variable_names(texts, &all);
+    crate::state::resolve_global_variables_for(settings, &wanted)
+}
+
+/// The names of the global variables `conn`'s fields reference, directly or
+/// through the values of other variables ([`connection_reference_sources`]).
+pub(super) fn connection_wanted_names(
+    state_ref: &crate::state::AppState,
+    conn: &rustconn_core::Connection,
+) -> std::collections::BTreeSet<String> {
+    let groups = state_ref.list_groups_owned();
+    let mut automation = automation_inheritance::resolve_automation(conn, &groups);
+    append_elevated_rules(conn, &mut automation);
+    let sources = connection_reference_sources(conn, &automation);
+    let mut known = state_ref.settings().global_variables.clone();
+    known.extend(
+        conn.local_variables
+            .values()
+            .map(|v| Variable::new(&v.name, &v.value)),
+    );
+    rustconn_core::variables::referenced_variable_names(sources.iter().map(String::as_str), &known)
+}
+
+/// The global variables for one connect of `conn`, with only the secrets its
+/// fields reference restored from the vault (issue #516).
+pub(super) fn connection_globals(
+    state_ref: &crate::state::AppState,
+    conn: &rustconn_core::Connection,
+) -> Vec<Variable> {
+    let wanted = connection_wanted_names(state_ref, conn);
+    crate::state::resolve_global_variables_for(state_ref.settings(), &wanted)
+}
+
+/// The global variables as the `@ask:` scan needs them: no secret is read from
+/// the vault, because the scan looks for prompts and a secret's value is never
+/// one. A secret keeps its empty value, so a `${SECRET}` still counts as defined.
+pub(super) fn globals_for_ask_scan(state: &SharedAppState, connection_id: Uuid) -> Vec<Variable> {
+    let Ok(state_ref) = state.try_borrow() else {
+        return Vec::new();
+    };
+    let mut vars = crate::state::resolve_global_variables_for(
+        state_ref.settings(),
+        &std::collections::BTreeSet::new(),
+    );
     vars.extend(state_ref.ask_answers(connection_id).iter().cloned());
     vars
 }
@@ -140,32 +270,7 @@ pub(super) fn collect_connection_ask_requests(
     }
     let scope = VariableScope::Connection(conn_id);
 
-    // Every string a connection substitutes at launch. Kept in one place so a
-    // new substituted field is one line here, not a missed prompt.
-    let mut sources: Vec<String> = Vec::new();
-    sources.push(conn.host.clone());
-    if let Some(user) = &conn.username {
-        sources.push(user.clone());
-    }
-    match &conn.protocol_config {
-        rustconn_core::ProtocolConfig::Ssh(cfg) | rustconn_core::ProtocolConfig::Sftp(cfg) => {
-            if let Some(startup) = &cfg.startup_command {
-                sources.push(startup.clone());
-            }
-        }
-        rustconn_core::ProtocolConfig::ZeroTrust(zt) => {
-            if let rustconn_core::models::ZeroTrustProviderConfig::Generic(g) = &zt.provider_config
-            {
-                sources.push(g.command_template.clone());
-            }
-        }
-        _ => {}
-    }
-    for rule in &conn.automation.expect_rules {
-        if rule.enabled {
-            sources.push(rule.response.clone());
-        }
-    }
+    let sources = connection_substitution_sources(conn, &conn.automation);
 
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut requests = Vec::new();
@@ -276,6 +381,41 @@ pub(super) fn automation_variables(
     vars
 }
 
+/// Re-arms a connection's Expect rules on an in-place reconnect.
+///
+/// Builds exactly the inputs the initial attach hands to
+/// `create_terminal_tab_with_settings` (inherited and elevated rules, globals
+/// with `@ask:` answers, [`automation_variables`]), so connection-local
+/// variables and `${username}`/`${host}`/`${port}`/`${password}` resolve the
+/// same way. Call it immediately before the spawn: after any key unlock (a rule
+/// timeout runs from arming) and after the credential is re-resolved. A session
+/// older than the cache TTL has no cached password, and a `${password}` rule
+/// would otherwise be dropped silently.
+pub(super) fn rearm_automation(
+    state: &SharedAppState,
+    notebook: &SharedNotebook,
+    session_id: Uuid,
+    connection_id: Uuid,
+    conn: &rustconn_core::Connection,
+) {
+    let automation = resolve_automation_for_connection(state, conn);
+    if automation
+        .expect_rules
+        .iter()
+        .any(|r| r.enabled && r.response.contains("${password}"))
+    {
+        // Vault lookup on a cache miss only; no AppState borrow is held across it.
+        let _ = state
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut s| s.ensure_connection_password(connection_id));
+    }
+    let global_variables = resolve_globals_with_ask(state, connection_id);
+    let variables =
+        automation_variables(state, connection_id, conn, &automation, &global_variables);
+    notebook.reattach_automation(session_id, &automation, &variables);
+}
+
 /// Assembles the non-secret variables an Expect response can reference.
 ///
 /// The order encodes precedence, because the caller loads the result into a
@@ -345,6 +485,37 @@ fn login_autofill_for(
         protocol,
         deadline_secs: automation.login_timeout_secs,
     }
+}
+
+/// Types the stored password at the prompt of the OpenSSH that `mosh` runs.
+///
+/// `mosh` starts `ssh` itself to launch `mosh-server`, and that `ssh` asks for
+/// the password in the terminal as `(user@host) Password:`; no askpass helper
+/// is wired in, so without this the stored password is never used. The account
+/// name travels in the command line, so only the password is typed. Does
+/// nothing when no password was resolved (key or agent login).
+fn install_mosh_autofill(
+    state: &SharedAppState,
+    notebook: &SharedNotebook,
+    session_id: Uuid,
+    connection_id: Uuid,
+    conn: &rustconn_core::Connection,
+) {
+    let automation = resolve_automation_for_connection(state, conn);
+    prompt_autofill::install_login_autofill(
+        notebook,
+        session_id,
+        prompt_autofill::LoginAutofill {
+            username: None,
+            password: cached_connection_password(state, connection_id),
+            matcher: rustconn_core::LoginPromptMatcher::new(
+                None,
+                automation.password_prompt.as_deref(),
+            ),
+            protocol: "mosh",
+            deadline_secs: automation.login_timeout_secs,
+        },
+    );
 }
 
 /// Environment variable carrying the connection password to a Custom Command.
@@ -797,10 +968,15 @@ pub(super) fn spawn_and_register_external_viewer(
         Ok(child) => child,
         Err(e) => {
             tracing::error!(%e, program, launcher, connection = %conn.name, "Failed to launch external viewer");
-            crate::toast::show_error_toast_on_active_window(&i18n_f(
-                "Could not launch external viewer ‘{}’: {}",
-                &[viewer_name, &e.to_string()],
-            ));
+            super::session_start::report_connection_failure(
+                state,
+                notebook,
+                connection_id,
+                Some(&i18n_f(
+                    "Could not launch external viewer ‘{}’: {}",
+                    &[viewer_name, &e.to_string()],
+                )),
+            );
             sidebar.update_connection_status(&connection_id.to_string(), "failed");
             return false;
         }
@@ -1264,6 +1440,40 @@ pub(super) fn record_reconnect_when_established(
     });
 }
 
+/// Raises the SSH tunnel for `params`, waits until its local port accepts
+/// connections and checks that the remote end answers, **off the GTK thread**,
+/// then hands the result to `on_done` back on it.
+///
+/// The wait polls with `std::thread::sleep` and the probe sleeps, connects and
+/// reads with a timeout. Done on the GTK thread, one RDP connection through a
+/// bastion froze the whole window for 32 s while "Connect All" was starting
+/// the rest of a group.
+pub(super) fn raise_checked_tunnel_async<F>(
+    params: rustconn_core::ssh_tunnel::SshTunnelParams,
+    on_done: F,
+) where
+    F: FnOnce(
+            Result<rustconn_core::ssh_tunnel::SshTunnel, rustconn_core::ssh_tunnel::SshTunnelError>,
+        ) + 'static,
+{
+    spawn_blocking_with_callback(
+        move || {
+            let mut tunnel = rustconn_core::ssh_tunnel::create_tunnel(&params)?;
+            rustconn_core::ssh_tunnel::wait_for_tunnel_ready(
+                &mut tunnel,
+                40,
+                std::time::Duration::from_millis(250),
+            )?;
+            rustconn_core::ssh_tunnel::probe_tunnel_remote(
+                &mut tunnel,
+                std::time::Duration::from_secs(5),
+            )?;
+            Ok(tunnel)
+        },
+        on_done,
+    );
+}
+
 /// Resolves the recursive jump host chain for a given connection and returns
 /// extra SSH args (`-J` or `-o ProxyCommand`) needed to reach it.
 ///
@@ -1470,15 +1680,12 @@ pub fn start_vnc_connection_observed(
                                 &e.to_string(),
                             );
                         }
-                        if let Some(root) = notebook_clone.widget().root()
-                            && let Some(window) = root.downcast_ref::<gtk4::Window>()
-                        {
-                            crate::toast::show_retry_toast_on_window(
-                                window,
-                                &e.to_string(),
-                                &connection_id.to_string(),
-                            );
-                        }
+                        super::session_start::report_connection_failure(
+                            &state_clone,
+                            &notebook_clone,
+                            connection_id,
+                            Some(&e.to_string()),
+                        );
                     }
                 }
             },
@@ -1525,10 +1732,12 @@ fn start_vnc_connection_internal(
             // Going direct would repeat #450 ("Connection refused").
             tracing::error!(%connection_id, reason, "Jump host unavailable for VNC");
             sidebar.update_connection_status(&connection_id.to_string(), "failed");
-            crate::toast::show_error_toast_on_active_window(&i18n_f(
-                "Could not open the SSH tunnel: {}",
-                &[reason],
-            ));
+            super::session_start::report_connection_failure(
+                state,
+                notebook,
+                connection_id,
+                Some(&i18n_f("Could not open the SSH tunnel: {}", &[reason])),
+            );
             return None;
         }
     };
@@ -1594,10 +1803,15 @@ fn start_vnc_connection_internal(
                         &error.to_string(),
                     );
                 }
-                crate::toast::show_error_toast_on_active_window(&i18n_f(
-                    "Could not open the SSH tunnel: {}",
-                    &[&error.to_string()],
-                ));
+                super::session_start::report_connection_failure(
+                    &state,
+                    &notebook,
+                    connection_id,
+                    Some(&i18n_f(
+                        "Could not open the SSH tunnel: {}",
+                        &[&error.to_string()],
+                    )),
+                );
             }
         },
     );
@@ -1651,9 +1865,12 @@ fn launch_vnc_connection(
             rustconn_core::protocol::resolve_vnc_viewer(vnc_config.vnc_viewer_override.as_deref())
         else {
             tracing::error!(connection = %conn_name, "No external VNC viewer installed");
-            crate::toast::show_error_toast_on_active_window(&i18n(
-                "No VNC viewer found. Install TigerVNC or Remmina.",
-            ));
+            super::session_start::report_connection_failure(
+                state,
+                notebook,
+                connection_id,
+                Some(&i18n("No VNC viewer found. Install TigerVNC or Remmina.")),
+            );
             sidebar.update_connection_status(&connection_id.to_string(), "failed");
             return None;
         };
@@ -1839,15 +2056,12 @@ pub fn start_spice_connection(
                                 &e.to_string(),
                             );
                         }
-                        if let Some(root) = notebook_clone.widget().root()
-                            && let Some(window) = root.downcast_ref::<gtk4::Window>()
-                        {
-                            crate::toast::show_retry_toast_on_window(
-                                window,
-                                &e.to_string(),
-                                &connection_id.to_string(),
-                            );
-                        }
+                        super::session_start::report_connection_failure(
+                            &state_clone,
+                            &notebook_clone,
+                            connection_id,
+                            Some(&e.to_string()),
+                        );
                     }
                 }
             },
@@ -1868,11 +2082,6 @@ fn start_spice_connection_internal(
     connection_id: Uuid,
     conn: &rustconn_core::Connection,
 ) -> Option<Uuid> {
-    use rustconn_core::spice_client::{
-        SpiceClientConfig, build_spice_viewer_args, detect_spice_viewer,
-    };
-
-    let conn_name = conn.name.clone();
     let port = conn.port;
 
     // Get global variables for substitution (secret values resolved from vault),
@@ -1910,9 +2119,7 @@ fn start_spice_connection_internal(
             let jump_port = jump_conn.port;
             // Resolve key path via inheritance (connection → group → parent group → root)
             let groups: Vec<rustconn_core::models::ConnectionGroup> = state_ref.list_groups_owned();
-            let identity_file = ssh_inheritance::resolve_ssh_key_path(jump_conn, &groups)
-                .and_then(|p| rustconn_core::resolve_key_path(&p))
-                .map(|p| p.to_string_lossy().to_string());
+            let identity_file = super::protocols_ssh::tunnel_identity_file(jump_conn, &groups);
 
             let password = state_ref
                 .get_cached_credentials(jump_id)
@@ -1942,58 +2149,105 @@ fn start_spice_connection_internal(
 
             drop(state_ref);
 
-            match rustconn_core::ssh_tunnel::create_tunnel(&params) {
-                Ok(mut tunnel) => {
+            // Raised off the GTK thread; the viewer starts from the callback.
+            let state = state.clone();
+            let notebook = notebook.clone();
+            let sidebar = sidebar.clone();
+            let conn = conn.clone();
+            let spice_opts = spice_opts.clone();
+            raise_checked_tunnel_async(params, move |result| match result {
+                Ok(tunnel) => {
                     let local_port = tunnel.local_port();
                     tracing::info!(
                         %connection_id,
                         local_port,
                         "SSH tunnel established for SPICE connection"
                     );
-                    // Wait for tunnel to accept connections
-                    if let Err(e) = rustconn_core::ssh_tunnel::wait_for_tunnel_ready(
-                        &mut tunnel,
-                        40,
-                        std::time::Duration::from_millis(250),
-                    ) {
-                        tracing::error!(%e, "SSH tunnel not ready for SPICE");
-                        sidebar.update_connection_status(&connection_id.to_string(), "failed");
-                        return None;
-                    }
-
-                    // Verify remote SPICE port is reachable through the tunnel
-                    if let Err(e) = rustconn_core::ssh_tunnel::probe_tunnel_remote(
-                        &mut tunnel,
-                        std::time::Duration::from_secs(5),
-                    ) {
-                        tracing::error!(%e, "Remote SPICE port unreachable through SSH tunnel");
-                        sidebar.update_connection_status(&connection_id.to_string(), "failed");
-                        return None;
-                    }
-
-                    ("127.0.0.1".to_string(), local_port, Some(tunnel))
+                    launch_spice_connection(
+                        &state,
+                        &notebook,
+                        &sidebar,
+                        connection_id,
+                        &conn,
+                        spice_opts.as_ref(),
+                        "127.0.0.1",
+                        local_port,
+                        Some(tunnel),
+                    );
                 }
-                Err(e) => {
-                    tracing::error!(%e, "Failed to create SSH tunnel for SPICE");
+                Err(error) => {
+                    tracing::error!(%error, "SSH tunnel for SPICE failed");
                     sidebar.update_connection_status(&connection_id.to_string(), "failed");
-                    return None;
+                    if let Ok(mut state_mut) = state.try_borrow_mut() {
+                        state_mut.record_connection_attempt_failed(
+                            &conn,
+                            conn.username.as_deref(),
+                            &error.to_string(),
+                        );
+                    }
+                    super::session_start::report_connection_failure(
+                        &state,
+                        &notebook,
+                        connection_id,
+                        Some(&i18n_f(
+                            "Could not open the SSH tunnel: {}",
+                            &[&error.to_string()],
+                        )),
+                    );
                 }
-            }
-        } else {
-            // Reached either because no bastion resolved at any tier — the common
-            // case, and not worth a warning — or because one resolved to an id
-            // that is no longer in the connection list. The id is not available
-            // here now that resolution happens inside the condition; the resolver
-            // logs nothing either, so a deleted bastion shows up as a direct
-            // connection attempt. Acceptable while the editor cannot store a
-            // dangling reference, and the reason this is `debug` rather than
-            // `warn`: it fires on every SPICE connection without a bastion.
-            tracing::debug!(%connection_id, "No jump host in effect for SPICE");
-            (host, port, None)
+            });
+            return None;
         }
+        // Reached either because no bastion resolved at any tier — the common
+        // case, and not worth a warning — or because one resolved to an id
+        // that is no longer in the connection list. The id is not available
+        // here now that resolution happens inside the condition; the resolver
+        // logs nothing either, so a deleted bastion shows up as a direct
+        // connection attempt. Acceptable while the editor cannot store a
+        // dangling reference, and the reason this is `debug` rather than
+        // `warn`: it fires on every SPICE connection without a bastion.
+        tracing::debug!(%connection_id, "No jump host in effect for SPICE");
+        (host, port, None)
     } else {
         (host, port, None)
     };
+
+    launch_spice_connection(
+        state,
+        notebook,
+        sidebar,
+        connection_id,
+        conn,
+        spice_opts.as_ref(),
+        &effective_host,
+        effective_port,
+        ssh_tunnel,
+    );
+    None
+}
+
+/// Starts the SPICE viewer against the final address, which is the tunnel's
+/// local port when a bastion is in use.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "continuation of start_spice_connection_internal after the tunnel is up; bundling into a struct only restates the field list"
+)]
+fn launch_spice_connection(
+    state: &SharedAppState,
+    notebook: &SharedNotebook,
+    sidebar: &SharedSidebar,
+    connection_id: Uuid,
+    conn: &rustconn_core::Connection,
+    spice_opts: Option<&rustconn_core::models::SpiceConfig>,
+    effective_host: &str,
+    effective_port: u16,
+    ssh_tunnel: Option<rustconn_core::ssh_tunnel::SshTunnel>,
+) {
+    use rustconn_core::spice_client::{
+        SpiceClientConfig, build_spice_viewer_args, detect_spice_viewer,
+    };
+
+    let conn_name = conn.name.clone();
 
     // Issue #209: SPICE always renders in an external viewer (the embedded
     // client was removed in 0.18.0, so `uses_external_viewer()` is always true
@@ -2003,18 +2257,21 @@ fn start_spice_connection_internal(
     // truth); `spawn_and_register_external_viewer` records the history start.
     let Some(viewer) = detect_spice_viewer() else {
         tracing::error!(connection = %conn_name, "No SPICE viewer installed");
-        // The prompt is the whole answer: nothing starts after it, so Cancel
-        // or Esc leaves no session. If it cannot be shown, keep the old toast.
-        if !crate::dialogs::present_missing_client(notebook.widget(), "spice") {
-            crate::toast::show_error_toast_on_active_window(&i18n(
-                "No SPICE viewer found. Install virt-viewer.",
-            ));
-        }
+        // The prompt offers the install: nothing starts after it, so Cancel
+        // or Esc leaves no session. The failure tab stays behind it, so the
+        // reason is still there once the prompt has gone (issue #520).
+        crate::dialogs::present_missing_client(notebook.widget(), "spice");
+        super::session_start::report_connection_failure(
+            state,
+            notebook,
+            connection_id,
+            Some(&i18n("No SPICE viewer found. Install virt-viewer.")),
+        );
         sidebar.update_connection_status(&connection_id.to_string(), "failed");
-        return None;
+        return;
     };
-    let mut config = SpiceClientConfig::new(&effective_host).with_port(effective_port);
-    if let Some(ref opts) = spice_opts {
+    let mut config = SpiceClientConfig::new(effective_host).with_port(effective_port);
+    if let Some(opts) = spice_opts {
         config = config.with_tls(opts.tls_enabled);
         if let Some(ca_path) = &opts.ca_cert_path {
             config = config.with_ca_cert(ca_path);
@@ -2125,7 +2382,6 @@ fn start_spice_connection_internal(
             drop(vv_file);
         }
     }
-    None
 }
 
 /// Applies a terminal session's highlight rules: the built-in rules (unless
@@ -2269,6 +2525,7 @@ pub fn reconnect_generic_vte_in_place(
             let argv: Vec<&str> = launch.argv.iter().map(String::as_str).collect();
             let env = launch.env_refs();
             let envv = (!env.is_empty()).then_some(env.as_slice());
+            rearm_automation(state, notebook, session_id, connection_id, &conn);
             notebook.spawn_command(session_id, &argv, envv, None, None);
         }
         rustconn_core::ProtocolConfig::Telnet(telnet_config) => {
@@ -2277,6 +2534,7 @@ pub fn reconnect_generic_vte_in_place(
             notebook
                 .display_connect_banner(session_id, &format!("{conn_msg}\r\n{cmd_msg}\r\n\r\n"));
 
+            rearm_automation(state, notebook, session_id, connection_id, &conn);
             notebook.spawn_telnet(
                 session_id,
                 &conn.host,
@@ -2288,6 +2546,11 @@ pub fn reconnect_generic_vte_in_place(
         }
         rustconn_core::ProtocolConfig::WinRm(_) => {
             let globals = resolve_globals_with_ask(state, connection_id);
+            // ponytail: armed before `launch_winrm` because its spawn may run after an
+            // async jump-host tunnel; a missing client returns false and the fallback
+            // closes the tab, which clears the session. Move the arm into
+            // `spawn_winrm` if a rule timeout ever has to start at the spawn.
+            rearm_automation(state, notebook, session_id, connection_id, &conn);
             if !launch_winrm(
                 state,
                 notebook,
@@ -2318,6 +2581,7 @@ pub fn reconnect_generic_vte_in_place(
             notebook
                 .display_connect_banner(session_id, &format!("{conn_msg}\r\n{cmd_msg}\r\n\r\n"));
 
+            rearm_automation(state, notebook, session_id, connection_id, &conn);
             notebook.spawn_serial(
                 session_id,
                 &command,
@@ -2343,6 +2607,7 @@ pub fn reconnect_generic_vte_in_place(
             // kubectl runs in-sandbox under Flatpak (Flatpak Components), so the
             // old flatpak-spawn wrapper is no longer needed — same as Mosh below.
             let argv: Vec<&str> = command.iter().map(String::as_str).collect();
+            rearm_automation(state, notebook, session_id, connection_id, &conn);
             notebook.spawn_command(session_id, &argv, None, None, None);
         }
         rustconn_core::ProtocolConfig::Mosh(_) => {
@@ -2364,7 +2629,9 @@ pub fn reconnect_generic_vte_in_place(
 
             // Mosh uses direct exec (no shell wrapper needed)
             let argv: Vec<&str> = command.iter().map(String::as_str).collect();
+            rearm_automation(state, notebook, session_id, connection_id, &conn);
             notebook.spawn_command(session_id, &argv, None, None, None);
+            install_mosh_autofill(state, notebook, session_id, connection_id, &conn);
         }
         _ => {
             tracing::warn!("Unsupported protocol for generic VTE reconnect");
@@ -2477,15 +2744,12 @@ pub fn start_telnet_connection_observed(
                             &e.to_string(),
                         );
                     }
-                    if let Some(root) = notebook_clone.widget().root()
-                        && let Some(window) = root.downcast_ref::<gtk4::Window>()
-                    {
-                        crate::toast::show_retry_toast_on_window(
-                            window,
-                            &e.to_string(),
-                            &connection_id.to_string(),
-                        );
-                    }
+                    super::session_start::report_connection_failure(
+                        &state_clone,
+                        &notebook_clone,
+                        connection_id,
+                        Some(&e.to_string()),
+                    );
                 }
             },
         );
@@ -2694,9 +2958,7 @@ pub(super) fn try_ssh_tunnel_params_via_jump(
     );
     let jump_port = jump_conn.port;
     let groups = state_ref.list_groups_owned();
-    let identity_file = ssh_inheritance::resolve_ssh_key_path(jump_conn, &groups)
-        .and_then(|path| rustconn_core::resolve_key_path(&path))
-        .map(|path| path.to_string_lossy().to_string());
+    let identity_file = super::protocols_ssh::tunnel_identity_file(jump_conn, &groups);
     let extra_args =
         resolve_jump_chain_for_tunnel(&state_ref, jump_conn, password.is_some(), hop_host_keys);
     drop(state_ref);
@@ -2743,6 +3005,12 @@ fn start_telnet_connection_internal(
         );
         if crate::dialogs::present_missing_client(notebook.widget(), "telnet") {
             sidebar.update_connection_status(&connection_id.to_string(), "failed");
+            super::session_start::report_connection_failure(
+                state,
+                notebook,
+                connection_id,
+                Some(&i18n_f("{} is required", &["telnet"])),
+            );
             return None;
         }
     }
@@ -2761,6 +3029,12 @@ fn start_telnet_connection_internal(
         );
         if crate::dialogs::present_missing_client(notebook.widget(), "evil-winrm") {
             sidebar.update_connection_status(&connection_id.to_string(), "failed");
+            super::session_start::report_connection_failure(
+                state,
+                notebook,
+                connection_id,
+                Some(&i18n_f("{} is required", &["evil-winrm"])),
+            );
             return None;
         }
     }
@@ -2776,7 +3050,7 @@ fn start_telnet_connection_internal(
     let global_variables = state
         .try_borrow()
         .ok()
-        .map(|s| crate::state::resolve_global_variables(s.settings()))
+        .map(|s| connection_globals(&s, conn))
         .unwrap_or_default();
 
     // Resolve automation config with group inheritance
@@ -2976,15 +3250,15 @@ pub fn start_zerotrust_connection(
         // Validate configuration before launch
         if let Err(e) = zt_config.validate() {
             tracing::error!(?e, "ZeroTrust config validation failed for {}", conn_name);
-            if let Some(root) = notebook.widget().root()
-                && let Some(window) = root.downcast_ref::<gtk4::Window>()
-            {
-                crate::toast::show_toast_on_window(
-                    window,
-                    &crate::i18n::i18n_f("Invalid config: {}", &[&e.to_string()]),
-                    crate::toast::ToastType::Error,
-                );
-            }
+            super::session_start::report_connection_failure(
+                state,
+                notebook,
+                connection_id,
+                Some(&crate::i18n::i18n_f(
+                    "Invalid config: {}",
+                    &[&e.to_string()],
+                )),
+            );
             return None;
         }
 
@@ -3056,15 +3330,12 @@ pub fn start_zerotrust_connection(
         Ok(launch) => launch,
         Err(e) => {
             tracing::error!(?e, connection = %conn_name, "Failed to expand custom command");
-            if let Some(root) = notebook.widget().root()
-                && let Some(window) = root.downcast_ref::<gtk4::Window>()
-            {
-                crate::toast::show_toast_on_window(
-                    window,
-                    &e.user_message(),
-                    crate::toast::ToastType::Error,
-                );
-            }
+            super::session_start::report_connection_failure(
+                state,
+                notebook,
+                connection_id,
+                Some(&e.user_message()),
+            );
             return None;
         }
     };
@@ -3137,17 +3408,18 @@ pub fn start_zerotrust_connection(
     Some(session_id)
 }
 
-/// Shows the install dialog for client `id`, or `fallback` as a missing-CLI
-/// toast on the notebook's window when no dialog can be shown.
-fn prompt_missing_cli(notebook: &SharedNotebook, id: &str, fallback: &str) {
-    if !crate::dialogs::present_missing_client(notebook.widget(), id)
-        && let Some(window) = notebook
-            .widget()
-            .root()
-            .and_then(|root| root.downcast::<gtk4::Window>().ok())
-    {
-        crate::toast::show_missing_cli_toast(&window, fallback);
-    }
+/// Shows the install dialog for client `id`, and `reason` in the
+/// connection's failure tab (issue #520), which stays once the dialog is
+/// answered.
+fn prompt_missing_cli(
+    state: &SharedAppState,
+    notebook: &SharedNotebook,
+    connection_id: Uuid,
+    id: &str,
+    reason: &str,
+) {
+    crate::dialogs::present_missing_client(notebook.widget(), id);
+    super::session_start::report_connection_failure(state, notebook, connection_id, Some(reason));
 }
 
 /// Starts a Serial connection
@@ -3176,7 +3448,9 @@ pub fn start_serial_connection(
             "picocom not found for Serial connection"
         );
         prompt_missing_cli(
+            state,
             notebook,
+            connection_id,
             "picocom",
             &i18n("Install picocom for Serial connections"),
         );
@@ -3360,7 +3634,9 @@ pub fn start_kubernetes_connection(
             "kubectl not found for Kubernetes connection"
         );
         prompt_missing_cli(
+            state,
             notebook,
+            connection_id,
             "kubectl",
             &i18n("Install kubectl for Kubernetes connections"),
         );
@@ -3374,15 +3650,12 @@ pub fn start_kubernetes_connection(
             connection = %conn_name,
             "Failed to build kubectl command for Kubernetes connection"
         );
-        if let Some(root) = notebook.widget().root()
-            && let Some(window) = root.downcast_ref::<gtk4::Window>()
-        {
-            crate::toast::show_toast_on_window(
-                window,
-                &i18n("Configure pod and container for Kubernetes"),
-                crate::toast::ToastType::Error,
-            );
-        }
+        super::session_start::report_connection_failure(
+            state,
+            notebook,
+            connection_id,
+            Some(&i18n("Configure pod and container for Kubernetes")),
+        );
         return None;
     };
 
@@ -3565,15 +3838,12 @@ pub fn start_mosh_connection_observed(
                             &e.to_string(),
                         );
                     }
-                    if let Some(root) = notebook_clone.widget().root()
-                        && let Some(window) = root.downcast_ref::<gtk4::Window>()
-                    {
-                        crate::toast::show_retry_toast_on_window(
-                            window,
-                            &e.to_string(),
-                            &connection_id.to_string(),
-                        );
-                    }
+                    super::session_start::report_connection_failure(
+                        &state_clone,
+                        &notebook_clone,
+                        connection_id,
+                        Some(&e.to_string()),
+                    );
                 }
             },
         );
@@ -3614,7 +3884,13 @@ fn start_mosh_connection_internal(
             connection = %conn_name,
             "mosh not found for MOSH connection"
         );
-        prompt_missing_cli(notebook, "mosh", &i18n("Install mosh for MOSH connections"));
+        prompt_missing_cli(
+            state,
+            notebook,
+            connection_id,
+            "mosh",
+            &i18n("Install mosh for MOSH connections"),
+        );
         return None;
     }
 
@@ -3721,6 +3997,7 @@ fn start_mosh_connection_internal(
     // Spawn mosh — uses exec (no shell wrapper needed)
     let argv: Vec<&str> = command.iter().map(String::as_str).collect();
     notebook.spawn_command(session_id, &argv, None, None, None);
+    install_mosh_autofill(state, notebook, session_id, connection_id, conn);
     // --- Status detection: mark the sidebar "connected" once the client is
     // established (mosh-client takes over the alternate screen,
     // which `connection_established` counts as established), as the Telnet connect and every in-place reconnect already
@@ -3778,6 +4055,9 @@ mod tests {
         PASSWORD_ENV_VAR, PASSWORD_TOKEN, automation_variables_base, connection_variable_manager,
         effective_password, link_password_reference, strip_quotes_around_password,
     };
+    use crate::automation::prepare_rules_from_config;
+    use rustconn_core::automation::ExpectRule;
+    use rustconn_core::variables::VariableManager;
 
     /// A connection carrying the given local variables.
     ///
@@ -3795,6 +4075,66 @@ mod tests {
             conn.local_variables.insert(var.name.clone(), var.clone());
         }
         conn
+    }
+
+    /// The names of the variables a connection's fields reference, as the
+    /// connect path computes them before it reads any secret (issue #516).
+    fn wanted_names(
+        conn: &rustconn_core::Connection,
+        globals: &[Variable],
+    ) -> std::collections::BTreeSet<String> {
+        let sources = super::connection_reference_sources(conn, &conn.automation);
+        let mut all = globals.to_vec();
+        all.extend(conn.local_variables.values().cloned());
+        rustconn_core::variables::referenced_variable_names(
+            sources.iter().map(String::as_str),
+            &all,
+        )
+    }
+
+    #[test]
+    fn a_connection_without_references_wants_no_variable() {
+        let conn = connection_with_locals(&[]);
+        assert!(wanted_names(&conn, &[Variable::new_secret("TOKEN", "")]).is_empty());
+    }
+
+    #[test]
+    fn an_expect_response_reference_is_wanted() {
+        let mut conn = connection_with_locals(&[]);
+        conn.automation
+            .expect_rules
+            .push(ExpectRule::new("pass:", "${TOKEN}\n"));
+        let wanted = wanted_names(&conn, &[Variable::new_secret("TOKEN", "")]);
+        assert!(wanted.contains("TOKEN"));
+    }
+
+    #[test]
+    fn a_disabled_expect_rule_wants_nothing() {
+        let mut conn = connection_with_locals(&[]);
+        let mut rule = ExpectRule::new("pass:", "${TOKEN}\n");
+        rule.enabled = false;
+        conn.automation.expect_rules.push(rule);
+        assert!(wanted_names(&conn, &[Variable::new_secret("TOKEN", "")]).is_empty());
+    }
+
+    #[test]
+    fn an_rdp_domain_and_a_task_command_are_wanted() {
+        let mut conn = rustconn_core::Connection::new_rdp("w".into(), "h".into(), 3389);
+        conn.domain = Some("${DOMAIN}".into());
+        conn.pre_connect_task = Some(rustconn_core::automation::ConnectionTask::new_pre_connect(
+            "vpn ${SECRET}",
+        ));
+        let wanted = wanted_names(&conn, &[]);
+        assert!(wanted.contains("DOMAIN"));
+        assert!(wanted.contains("SECRET"));
+    }
+
+    #[test]
+    fn a_local_variable_value_is_followed_to_a_global() {
+        let mut conn = connection_with_locals(&[Variable::new("HOST", "db.${DOMAIN}")]);
+        conn.host = "${HOST}".into();
+        let wanted = wanted_names(&conn, &[Variable::new_secret("DOMAIN", "")]);
+        assert!(wanted.contains("HOST") && wanted.contains("DOMAIN"));
     }
 
     #[test]
@@ -3921,6 +4261,49 @@ mod tests {
             substitution.unresolved
         );
         assert_eq!(substitution.text.as_str(), "hunter2\n");
+    }
+
+    /// Loads `vars` the way `arm_automation` does and prepares `rules`.
+    fn prepared_count(rules: &[ExpectRule], vars: &[Variable]) -> usize {
+        let mut manager = VariableManager::new();
+        for var in vars {
+            manager.set_global(var.clone());
+        }
+        prepare_rules_from_config(rules, &manager).len()
+    }
+
+    /// Reconnect re-arm: a `${password}` rule survives with the full
+    /// `automation_variables` set (base plus the secret `password`) and is dropped
+    /// with bare globals, which is what an unshared reconnect path passed.
+    #[test]
+    fn a_password_rule_survives_only_with_the_automation_variables() {
+        let conn = connection_with_locals(&[]);
+        let rules = [ExpectRule::new("Password:", "${password}\\n")];
+
+        let mut full = automation_variables_base(&conn, &[]);
+        full.push(Variable::new_secret("password", "s3cret"));
+
+        assert_eq!(prepared_count(&rules, &full), 1);
+        assert_eq!(prepared_count(&rules, &[]), 0);
+    }
+
+    /// Initial attach and reconnect build the same list from the same inputs, and
+    /// it carries the connection-local variable plus username, host and port.
+    #[test]
+    fn the_variable_set_has_locals_and_builtins_and_is_stable() {
+        let mut conn = connection_with_locals(&[Variable::new("user2_password", "x")]);
+        conn.username = Some("alice".to_string());
+        let globals = [Variable::new("g", "1")];
+        let first = automation_variables_base(&conn, &globals);
+        let second = automation_variables_base(&conn, &globals);
+        let names: Vec<&str> = first.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(
+            names,
+            second.iter().map(|v| v.name.as_str()).collect::<Vec<_>>()
+        );
+        for expected in ["g", "user2_password", "username", "host", "port"] {
+            assert!(names.contains(&expected), "missing {expected}: {names:?}");
+        }
     }
 
     /// A connection-local variable shadows a global of the same name, matching

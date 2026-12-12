@@ -117,6 +117,108 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.27.8" date="2026-12-12">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.8</url>
+      <description>
+        <p>Version 0.27.8 - evil-winrm from the Components dialog, cluster sessions in scripts, and Finder file opening on macOS:</p>
+        <ul>
+          <li>Components can install evil-winrm into a private gem home on native Linux (Ruby and build tools required).</li>
+          <li>Scripts can start a session inside a named cluster with start: connection cluster=name.</li>
+          <li>On macOS, .rdp and .vv files opened from Finder start in RustConn.</li>
+          <li>Dependency updates: tokio, rustls, aws-lc-rs and the IronRDP crates.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.27.7" date="2026-12-10">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.7</url>
+      <description>
+        <p>Version 0.27.7 - a switch that keeps the mouse with the terminal, and two fixes:</p>
+        <ul>
+          <li>New setting "Apps cannot capture the mouse" (off by default) keeps drag selection, right-click and scrolling in the terminal when a program asks for the mouse.</li>
+          <li>Expect rules no longer fire again while an agent interface redraws.</li>
+          <li>A tunnel through an SSH jump host now uses the jump host's key.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.27.6" date="2026-12-10">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.6</url>
+      <description>
+        <p>Version 0.27.6 - a crash fix for the dead-keys switch:</p>
+        <ul>
+          <li>Closing Settings after turning "Compose dead keys in RustConn" on or off no longer crashes RustConn.</li>
+          <li>A dependency of the embedded RDP client is updated for a security advisory.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.27.5" date="2026-12-09">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.5</url>
+      <description>
+        <p>Version 0.27.5 - connection details from the tab bar, a calmer Connect All:</p>
+        <ul>
+          <li>A Connection Details button on the tab bar shows the connection's host, port, username and other fields, each with a copy button.</li>
+          <li>Connect All on a group no longer opens a password-manager dialog for every connection, and asks once when the password manager cannot be read.</li>
+          <li>The window no longer freezes while a jump host tunnel for an RDP, VNC or SPICE connection comes up.</li>
+          <li>Settings that could not be saved, for example right after restoring a backup, are now reported.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.27.4" date="2026-12-09">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.4</url>
+      <description>
+        <p>Version 0.27.4 - failure tabs and Expect rules after a reconnect:</p>
+        <ul>
+          <li>A connection that fails to start opens a tab that shows where it was going, why it failed, and a Retry button, so the reasons stay readable after Connect All on a group.</li>
+          <li>Expect rules fire again in a session that reconnected with its scrollback kept, and after clear, past the scrollback limit or in a background tab.</li>
+          <li>An Expect rule re-armed by a reconnect no longer answers the prompt the previous session left on screen.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.27.3" date="2026-12-08">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.3</url>
+      <description>
+        <p>Version 0.27.3 - connects that do not freeze on a vault, fewer route questions, dead keys on KDE:</p>
+        <ul>
+          <li>A connect reads only the secret variables it uses, in the background, so the window no longer freezes while KeePass or another vault answers.</li>
+          <li>Changing a jump host in RustConn's own editors no longer asks "Routing changed" for every connection it affects.</li>
+          <li>A new Terminal setting lets RustConn compose dead keys and Compose sequences itself, for KDE Plasma, where they did nothing in terminals.</li>
+          <li>A View Only pane of a split tab is marked with an eye even when pane names are hidden.</li>
+          <li>Building from source works again on systems with AWS-LC installed, such as Arch Linux with the aws-lc package.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.27.2" date="2026-12-07">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.2</url>
+      <description>
+        <p>Version 0.27.2 - safer tab closing, connection state on tabs, VNC desktop sizing:</p>
+        <ul>
+          <li>Closing a connected tab, detached window or session group window asks first; a setting turns the question off.</li>
+          <li>A "Connecting to …" card covers RDP, VNC, Web and terminal sessions until they have something to show.</li>
+          <li>A tab shows a spinner while it connects and a red mark when it is disconnected.</li>
+          <li>An Actual Size button on the RDP and VNC toolbar shows the remote screen at 1:1 with scrollbars.</li>
+          <li>VNC connections choose how the remote desktop is sized, and an embedded VNC session now resizes a TigerVNC or Xvnc desktop to the viewer.</li>
+          <li>A session tab's menu copies its connection's host, port, user name, password and properties, and Ctrl+Alt+C copies the active tab's address.</li>
+          <li>A manual zoom in the embedded Web viewer is kept in a narrow panel.</li>
+          <li>Expect rules work again after a session is reconnected in place.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.27.1" date="2026-12-06">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.1</url>
+      <description>
+        <p>Version 0.27.1 - fixes for xrdp, Mosh, Telnet, Midnight Commander and the session toolbars:</p>
+        <ul>
+          <li>Send Ctrl+Alt+Del stays off until the embedded RDP or VNC session is connected, and the session toolbar relays out when the window turns compact.</li>
+          <li>Leaving View Only restores each RDP/VNC input action to the state it had, and a screen reader announces the session bar's status text.</li>
+          <li>The Web toolbar's menu button matches the RDP and VNC one, and its revealed toolbar no longer blocks clicks beside its buttons.</li>
+          <li>An xrdp session opened in the external RDP client no longer drops right after sign-in.</li>
+          <li>An SFTP connection opened in Midnight Commander shows connected only once mc's panels are up.</li>
+          <li>A stored password is typed at a Mosh connection's password prompt.</li>
+          <li>A telnet session the server closes is no longer reconnected every minute.</li>
+          <li>Remote monitoring stops at once on a host it cannot read, such as Windows.</li>
+          <li>Automation rules match on colored prompts.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.27.0" date="2026-12-06">
       <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.0</url>
       <description>

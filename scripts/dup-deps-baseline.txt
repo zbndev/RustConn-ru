@@ -5,7 +5,6 @@ bitflags
 block-buffer
 cipher
 const-oid
-core-foundation
 cpufeatures
 crypto-common
 der
@@ -36,6 +35,10 @@ system-deps
 thiserror
 thiserror-impl
 wide
+windows-link
+windows-registry
+windows-result
+windows-strings
 windows-sys
 zbus
 zbus_macros

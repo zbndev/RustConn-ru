@@ -400,6 +400,11 @@ pub enum Commands {
         #[arg(long)]
         rdp_smart_sizing: bool,
 
+        /// Start the embedded RDP session in View Only mode (no keyboard/mouse input).
+        /// Has no effect on the external client
+        #[arg(long)]
+        rdp_view_only: bool,
+
         /// RDP keyboard layout override (Windows KLID, e.g. 0x00000409 for US)
         #[arg(long, value_name = "KLID")]
         keyboard_layout: Option<u32>,
@@ -465,6 +470,16 @@ pub enum Commands {
         /// Default: auto-detect. An unavailable choice falls back to auto-detection.
         #[arg(long, value_name = "NAME")]
         vnc_viewer: Option<String>,
+
+        /// How the embedded VNC client sizes the server's desktop: fit-window
+        /// (default), fixed (needs --vnc-resolution) or server. Embedded client only
+        #[arg(long, value_name = "MODE", value_parser = ["fit-window", "fixed", "server"])]
+        vnc_desktop_size: Option<String>,
+
+        /// Fixed VNC desktop size as WIDTHxHEIGHT, e.g. 720x1280 (portrait).
+        /// Implies --vnc-desktop-size fixed
+        #[arg(long, value_name = "WxH")]
+        vnc_resolution: Option<String>,
 
         // --- SPICE-specific flags ---
         /// Enable SPICE TLS encryption
@@ -1069,6 +1084,11 @@ pub enum Commands {
         #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
         rdp_smart_sizing: Option<bool>,
 
+        /// RDP View Only mode for the embedded client (no keyboard/mouse input). Bare flag
+        /// enables; `false` gives input back. Has no effect on the external client
+        #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+        rdp_view_only: Option<bool>,
+
         /// RDP keyboard layout override (Windows KLID, e.g. 0x00000409 for US)
         #[arg(long, value_name = "KLID")]
         keyboard_layout: Option<u32>,
@@ -1139,6 +1159,16 @@ pub enum Commands {
         /// Default: auto-detect. An unavailable choice falls back to auto-detection.
         #[arg(long, value_name = "NAME")]
         vnc_viewer: Option<String>,
+
+        /// How the embedded VNC client sizes the server's desktop: fit-window
+        /// (default), fixed (needs --vnc-resolution) or server. Embedded client only
+        #[arg(long, value_name = "MODE", value_parser = ["fit-window", "fixed", "server"])]
+        vnc_desktop_size: Option<String>,
+
+        /// Fixed VNC desktop size as WIDTHxHEIGHT, e.g. 720x1280 (portrait).
+        /// Implies --vnc-desktop-size fixed
+        #[arg(long, value_name = "WxH")]
+        vnc_resolution: Option<String>,
 
         // --- SPICE-specific flags ---
         /// SPICE TLS encryption. Bare flag enables; `false` disables

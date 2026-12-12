@@ -1,6 +1,6 @@
 # RustConnRu User Guide
 
-**Version 0.27.0** | GTK4/libadwaita Connection Manager for Linux and macOS
+**Version 0.27.8** | GTK4/libadwaita Connection Manager for Linux and macOS
 
 RustConn is a modern connection manager designed for Linux with Wayland-first approach, and it also runs on macOS. It supports SSH, RDP, VNC, SPICE, MOSH, SFTP, Telnet, WinRM, Serial, Kubernetes, Web protocols and Zero Trust integrations through a native GTK4/libadwaita interface.
 
@@ -312,7 +312,7 @@ Where the domain comes from: libsecret, pass, macOS Keychain and the encrypted f
 **SSH Agent Authentication:**
 Set the auth method (or the key source) to **SSH Agent** and pick one of the keys the agent currently holds from the dropdown. That choice is honoured at connect time: RustConn restricts the connection to the selected key with `-i <public key> -o IdentitiesOnly=yes`, so the other keys in the agent are not offered. The identity passed to `ssh` is the key's *public* half, written to `$XDG_RUNTIME_DIR/rustconn/agent-keys/`; the private key never leaves the agent and you are asked to confirm at most once. This matters on an agent holding many keys, where a server with a low `MaxAuthTries` can refuse the connection before the right key is reached.
 
-If the agent is not running when the session starts, or no longer holds the selected key, the connection still goes ahead with every agent key offered, and the reason is written to the log.
+If the agent is not running when the session starts, or no longer holds the selected key, the connection still goes ahead with every agent key offered, and the reason is written to the log. A tunnel that an RDP, VNC or SPICE connection opens through an SSH jump host uses the jump host's key in the same way, including a key picked from the agent.
 
 **Keys RustConn adds to the agent itself:**
 Some steps need a key in the agent that you have not loaded: a multi-hop jump-host chain (`ProxyJump`, `-J`), where OpenSSH does not hand `-i` to the per-hop processes, and SFTP or Midnight Commander, which cannot take a key file. If the agent does not hold the key yet, RustConn adds it with a 12-hour lifetime (`ssh-add -t 43200`) and, once the agent shows it, remembers the key by the public key stored in the key file itself. An OpenSSH key file carries its public key even when encrypted; a legacy PEM or PKCS#8 key does not, so RustConn adds such a key only into an agent that holds no keys at all, does not remember it, and only its 12-hour lifetime removes it. If a certificate (`<key>-cert.pub`) sits beside the key, `ssh-add` loads it too, and RustConn remembers and removes it together with the key. For SFTP and mc this is the agent those tools use: the one RustConn started, if it had to start one, otherwise your session's agent. The automatic add asks for no passphrase and keeps none. It gives up after 30 seconds, and an encrypted key that needs a passphrase is not loaded this way: add it in **Settings → Secrets → SSH Agent** or with `ssh-add`. RustConn removes exactly the keys it remembered when you quit and, on Linux and macOS, when the screen locks or the system suspends or sleeps (the Flatpak and the Snap differ, see below); the next connection that needs a key adds it again.
@@ -421,6 +421,17 @@ Three notes on scope:
 > **Tip:** The *Jump Host* dropdown (and the Web "Tunnel Through SSH" picker) is
 > type-to-search. With a long connection list, open it and start typing part of a
 > name or host to filter down to the one you want instead of scrolling.
+
+#### The "Routing changed" question
+
+RustConn remembers, on this computer only, where each connection went the last time you connected: its host, port, user name, password source and the jump host in front of it. Before the next connect it compares. If a connection now goes somewhere else, a dialog titled **Routing changed for “name”** shows the old and the new route and asks before the saved password is sent there. This guards a shared catalog (a synced group, a team file): someone who may edit a connection but cannot read its password could otherwise point it at their own machine and wait for you to connect.
+
+- **No question** when you make the change yourself in RustConn: Settings → Connection (Global Jump Host, Global ProxyJump), the group editor, the connection editor, or Batch Edit (including a group change). The new route is recorded as the known one when you save, for every connection it affects, so changing the global jump host does not ask once per connection.
+- **The question appears** when the change arrives any other way: group sync, an import, or `connections.toml` / `config.toml` edited by hand. Only a connection that already connected from this computer is checked; the first connect is recorded silently.
+- Moving a connection to another group in the sidebar, or a rename, is not an edit of this kind: if the move changes the jump host the connection inherits, the question appears once at the next connect.
+
+There is no switch to turn the question off, globally or per group. A group's jump host is part of what sync carries, so a per-group switch would let the same change that re-points a connection also turn the check off.
+
 #### Choosing a jump host from a long list
 Every Jump Host picker (the connection editor, the group editor, Settings → Network, the new-connection wizard and the tunnel builder) lists the same entries: SSH connections only, each written as `Group › Subgroup › name (host)`, ordered by group and then name, with connections that sit in no group first. The group is part of the text the dropdown searches, so typing a group name narrows the list to its connections. A very long entry leaves out the middle of its group path (`Prod › … › Rack-14 › name (host)`) before anything else, so the name and the host stay readable and searchable.
 To keep the list short, open the connection you do not want offered, go to **Basic** and turn off **Offer as Jump Host** (shown for SSH connections only). It stays in the sidebar and everywhere else; it only disappears from the pickers. Connections that already use it as a jump host keep working, and still show it in their own picker, so opening and saving them does not clear the setting. Turn the switch back on to list it again.
@@ -468,7 +479,7 @@ Where each WinRM client comes from:
 
 | Package | Interactive session (`evil-winrm`) | Run Local Script `.ps1` (`pywinrm`) |
 |---------|-------------------------------------|-------------------------------------|
-| Native Linux (.deb, .rpm, AppImage, source) | `gem install --user-install evil-winrm` or your distribution's package | `python3-winrm` from your distribution, or `pip install pywinrm` |
+| Native Linux (.deb, .rpm, AppImage, source) | Menu → **Components** → *Protocol Clients* → evil-winrm (needs Ruby, see below), `gem install --user-install evil-winrm`, or your distribution's package | `python3-winrm` from your distribution, or `pip install pywinrm` |
 | macOS | Homebrew's Ruby, then `gem install --no-document evil-winrm` and a link onto `PATH` ([steps](MACOS_BUILD.md)); the system Ruby is not enough | `pip install pywinrm` |
 | Flatpak | Installed on the host (`gem install evil-winrm` or the distribution's package) and on the `PATH` of your login shell there; RustConn runs it through `flatpak-spawn --host` in that shell | Menu → **Components** → *Remote Scripts* → pywinrm |
 | Snap | Not available; use SSH, or the Flatpak or a native package | Menu → **Components** → *Remote Scripts* → pywinrm |
@@ -819,7 +830,7 @@ For SSH, SFTP, Telnet, MOSH, RDP, VNC and SPICE connections, RustConn performs a
 
 ### Copy Menu
 
-Right-click a connection in the sidebar or in a smart folder → **Copy ▸**. The menu lists only what this connection actually has (0.22.15+):
+Right-click a connection in the sidebar or in a smart folder → **Copy ▸**, or right-click a session tab in the main window (or a tab of a tabbed detached window) → **Copy ▸**. The menu lists only what this connection actually has (0.22.15+):
 
 | Entry | Copies | Shown when |
 |-------|--------|------------|
@@ -834,6 +845,8 @@ Right-click a connection in the sidebar or in a smart folder → **Copy ▸**. T
 - The SSH command contains only what is needed to reach the host. Identity files, `-o` options and the startup command are left out, so pasting it never runs anything on the remote host. A bracketed IPv6 host is written without its brackets, which `ssh` does not accept, and a host or username starting with `-` gets `--` in front, so `ssh` cannot read it as an option.
 - The password and **Protected** custom properties are cleared from the clipboard after 30 seconds, only if the clipboard still holds the copied value. Their values never appear in a menu label.
 - In the sidebar the submenu works from the keyboard as well: **Right** opens it, **Left** or **Backspace** goes back.
+- **Connection Details** (ⓘ at the right end of the tab bar, 0.27.5+) shows the same fields for the connection on screen, each with its value and a copy button; in a split it describes the focused pane. A session group window has the button at the end of its tab bar, a detached session window in its header bar. The password and **Protected** properties show no value, and neither does a username that only the password source knows: opening the popover never asks the secret backend, the copy button does. On a tab with no saved connection the popover says so. Escape closes it.
+- **Ctrl+Alt+C** copies the **Address** of the active tab without opening a menu, and in a split it copies the focused pane's connection. In a detached window it copies that window's session. It does nothing on a tab with no saved connection (the Welcome tab, a local shell, a quick connection) or a connection without an address, such as Web.
 - Toast notifications confirm the action or explain why it failed.
 
 ### Check if Online
@@ -846,7 +859,17 @@ Right-click a connection → **Check if Online** to probe whether the host is re
 
 ### Connect All in Folder
 
-Right-click a group in the sidebar → **Connect All** to open all connections in that group (including nested subgroups) simultaneously.
+Right-click a group in the sidebar → **Connect All** to open all connections in that group (including nested subgroups) simultaneously. A connection that fails to start gets its own failure tab (see [Connection Failure Tabs](#connection-failure-tabs)), so every reason stays readable once the batch is done.
+
+### Connection Failure Tabs
+
+When a connection fails before it has a session tab, RustConn opens a tab for the failure. This covers a failed port check, a jump host or SSH tunnel that does not come up, a missing client (no VNC or SPICE viewer, FreeRDP not installed), a first embedded RDP attempt that is refused, and a Web page that never loads. The tab shows the connection's name, where it was going (`user@host:port`, the URL or the device), and the reason the start gave. You can select the reason and copy it. **Retry** starts the connection again and closes the failure tab.
+
+- A connection has at most one failure tab. A failure on the next attempt replaces it, and the tab closes by itself when the connection opens a tab of its own.
+- A failure tab is not a session. It is not counted as an open session, it is not saved with a workspace, and it closes without the **Close Connected Tab?** question.
+- Sessions that already have a tab keep it when they fail, as before: an SSH or Telnet tab shows what the client printed and the Reconnect banner, and a VNC tab shows **Connection error**.
+- An RDP server that refuses the password gets no failure tab: RustConn asks for the password again instead.
+- The sidebar still marks a failed connection, and History still records the attempt.
 
 ### Auto-reconnect on Session Failure
 
@@ -1290,9 +1313,13 @@ Every button has a tooltip and a screen-reader label. The toolbar auto-hides to 
 - **Keyboard access** — Tab into the arrow indicator, then press Enter to show the toolbar; focus moves into the toolbar actions
 - **Touch** — tap the arrow indicator to toggle the toolbar
 
-The toolbar is fully transparent and pass-through when hidden — it does not block interaction with the remote desktop or window controls. While shown, it is only as wide as its buttons, so a click beside them reaches the remote desktop. It is never wider than the session: in narrow panels (split view or small windows) the buttons move into the top of the **More actions** menu, Fit Resolution first, then Save Files, Paste and Copy, as the toolbar runs out of room. View Only and More actions always stay on the toolbar.
+The toolbar is fully transparent and pass-through when hidden — it does not block interaction with the remote desktop or window controls. While shown, it is only as wide as its buttons, so a click beside them reaches the remote desktop. It is never wider than the session: in narrow panels (split view or small windows) the buttons move into the top of the **More actions** menu, Fit Resolution first, then Save Files, Paste and Copy, as the toolbar runs out of room. View Only, Actual Size and More actions always stay on the toolbar.
 
-**View Only** — a **View Only** toggle on the toolbar (and the equivalent embedded VNC toolbar) switches your own input off for the running session so you can observe without touching it. While on, it blocks the keyboard, mouse and wheel, Paste and Ctrl+Alt+Del, RDP Autotype / Quick Actions / Scripts, the outbound clipboard and file drag-and-drop, and pauses the mouse jiggler; Paste and those menu items turn insensitive to show the state (the Paste tooltip says it is unavailable while View Only is on), and held keys and mouse buttons are released as it turns on. Inbound clipboard sync still flows in, so the session keeps mirroring the remote. The VNC toggle is per session — a new connection starts with it off — and is never written back to the connection. For RDP, the connection's **View Only** switch (Features) sets the starting mode, and a reconnect of the open tab keeps the mode you last chose; it applies to the embedded RDP client only, not to an external `xfreerdp` session.
+**Connecting card** — until the first frame arrives (for an embedded Web page, until it is committed), an embedded RDP, VNC or Web session shows a spinner and "Connecting to …" with the target, after a 150 ms delay so a fast connection never flashes it. It disappears with the first frame, on a failure (the Reconnect banner and error dialogs follow as before) or when the session moves to an external window, and it never takes keyboard or mouse input. Terminal sessions (SSH, Telnet, Kubernetes, Zero Trust, Mosh, WinRM, Quick Connect, Midnight Commander) show it from the moment the tab opens, right before the client starts, until the client prints its first text, so a password or host-key prompt is never hidden; the first key you type into a session that stays silent also ends it. A wait that comes before the connection starts, such as a vault lookup or a password dialog, happens before the tab exists and is not covered. Reconnect shows it again. A local shell and a serial console have none.
+
+**Actual Size** — a toggle on the RDP and VNC toolbar (and the Web toolbar) that shows the remote screen at 1:1, one remote pixel per logical pixel (per device pixel with Display Scale set to Native), instead of scaling it to fit the window. A frame larger than the viewer is reached with the scrollbars beside it, with a finger drag on a touch screen (a tap clicks), and in VNC with the mouse wheel; the wheel still goes to the RDP session. While it is pressed the window does not set the remote desktop's size, and **Fit Resolution to Window** is off. Releasing it returns to Fit and asks the server for the window's size again. The choice belongs to the open session and is never saved in the connection.
+
+**View Only** — a **View Only** toggle on the toolbar (and the equivalent embedded VNC toolbar) switches your own input off for the running session so you can observe without touching it. While on, it blocks the keyboard, mouse and wheel, Paste and Ctrl+Alt+Del, RDP Autotype / Quick Actions / Scripts, the outbound clipboard and file drag-and-drop, and pauses the mouse jiggler; Paste and those menu items turn insensitive to show the state (the Paste tooltip says it is unavailable while View Only is on), and held keys and mouse buttons are released as it turns on. Inbound clipboard sync still flows in, so the session keeps mirroring the remote. The toggle is per session — a VNC connection's **View-Only Mode** switch sets the starting mode — and is never written back to the connection. For RDP, the connection's **View Only** switch (Features) sets the starting mode, and a reconnect of the open tab keeps the mode you last chose; it applies to the embedded RDP client only, not to an external `xfreerdp` session.
 
 **Turning the toolbar off completely:** switch off **Session Toolbar** in the connection dialog's Features section. The toolbar and its arrow indicator are then absent for that connection — there is nothing left to reveal and nothing to hit by accident, which matters when the window behind the session has controls of its own near the top edge. In a split pane the panel's own corner buttons are suppressed for that session too (see [Split View](#split-view)).
 
@@ -1862,6 +1889,16 @@ VNC connections support embedded (vnc-rs) or external (TigerVNC) client modes. C
 
 An embedded VNC session carries the same floating toolbar as RDP — Copy, Paste, View Only and **More actions ▸ Send Ctrl+Alt+Del** behind an arrow indicator at the top centre — with the same **Session Toolbar** switch in the Features section to remove it entirely. See [Session Toolbar](#session-toolbar) under RDP for how the reveal works and what becomes unreachable when it is off.
 
+#### Desktop Size
+
+*New in 0.27.2.* The **Desktop Size** row in the Display group (embedded client only) sets what the embedded client asks the server's desktop to be:
+
+- **Fit to window** (default, also for connections saved before 0.27.2): the desktop follows the viewer's size on connect and after every resize.
+- **Fixed size**: the **Resolution** row (Width × Height, 320×240 up to 8192 per side and 3840×2160 in pixels; a portrait size is a width smaller than the height) is asked once on connect.
+- **Server size**: the size is never asked, so the desktop keeps what the server gives it.
+
+Resizing needs a server with the ExtendedDesktopSize extension (TigerVNC, Xvnc). Other servers are never asked and their desktop is scaled into the window. RustConn connects in shared mode, so on a shared session the other viewers see the new size too: choose **Server size** to leave a shared session or a console alone. From the CLI: `--vnc-desktop-size fit-window|fixed|server` and `--vnc-resolution WIDTHxHEIGHT`.
+
 #### Choosing the VNC Viewer
 
 *New in 0.22.5.* When a VNC session opens in an external viewer, RustConn
@@ -2274,7 +2311,8 @@ The embedded browser provides a full browsing experience inside a RustConn tab o
 - **Ctrl+L** — copies the current URL to the clipboard
 - **Autofill** button — injects stored credentials into login forms; shows a toast if no form fields are detected
 - **Zoom In / Zoom Out** buttons with dynamic tooltip showing current zoom percentage (e.g. "Zoom in (120%)")
-- **Menu (⋯)** button with: Copy URL, Open in System Browser, Zoom Reset (100%), Clear Session Data
+- **Actual Size** toggle, before the zoom buttons: pressed shows the page at exactly 100% (scrolled where it is wider than the panel); released returns to Fit
+- **Menu (⋯)** button with: Copy URL, Open in System Browser, Clear Session Data
 
 **Floating Toolbar:**
 The toolbar floats over the page rather than taking a strip of its own, so the page gets the full height of the tab. It appears briefly when the page connects and then hides after 2 seconds of inactivity; hover or click the arrow indicator at the top centre to bring it back — the same place RDP and VNC put theirs. The trailing corner would sit better over a web page, whose logo and navigation run across the top centre, but that corner already belongs to the split view's own panel arrow, which covered the toolbar indicator completely in a split pane. If the indicator is in your way on a particular site, switch the toolbar off for that connection (below).
@@ -2282,7 +2320,7 @@ The toolbar floats over the page rather than taking a strip of its own, so the p
 To remove it entirely, switch off **Navigation Toolbar** in the connection dialog's Embedded Browser Settings. The address bar goes with it, but the keyboard routes do not: Alt+← / Alt+→ still navigate, Ctrl+R reloads, Ctrl+L copies the current URL, and Ctrl+Plus / Ctrl+Minus / Ctrl+0 still zoom. The setting applies to embedded mode only — System and Custom browser modes hand the URL to another program, which has its own chrome.
 
 **Responsive Toolbar:**
-When the panel is too narrow for the assembled toolbar, secondary actions (Home, Autofill, Zoom In, Zoom Out) move into the "⋯" menu button instead of being clipped, so every action stays reachable at any width. Back, Forward, Reload, the URL bar and the menu itself stay in place. The threshold is measured from the toolbar's own requested width rather than being a fixed pixel count, so it follows your theme's button metrics.
+When the panel is too narrow for the assembled toolbar, secondary actions (Home, Autofill, Actual Size, Zoom In, Zoom Out) move into the "⋯" menu button instead of being clipped, so every action stays reachable at any width. Back, Forward, Reload, the URL bar and the menu itself stay in place. The threshold is measured from the toolbar's own requested width rather than being a fixed pixel count, so it follows your theme's button metrics.
 
 **Loading Progress Bar:**
 A thin progress bar appears under the toolbar during page loads, showing real-time load progress. It disappears automatically when the page finishes loading.
@@ -2290,10 +2328,10 @@ A thin progress bar appears under the toolbar during page loads, showing real-ti
 **Zoom Controls:**
 - **Ctrl+Plus** — zoom in
 - **Ctrl+Minus** — zoom out
-- **Ctrl+0** — reset zoom to 100%
+- **Ctrl+0** — 100% (Actual Size; presses the toggle)
 - Zoom range: 30% to 300%
-- **Auto-fit zoom** — when the WebView is narrower than 1024px (split view, small window), zoom is automatically reduced proportionally to prevent horizontal overflow; always enabled by default
-- **Zoom persistence** — the zoom level is saved to the connection config (debounced 2 seconds) and restored when the connection is reopened
+- **Fit** (the default mode) — when the WebView is narrower than 1024px (split view, small window), zoom is reduced proportionally to prevent horizontal overflow, and follows the panel width as it changes. Choosing a zoom (buttons, Ctrl+Plus/Minus, Ctrl+0, Actual Size) leaves Fit and the level you chose is kept; releasing Actual Size returns to Fit
+- **Zoom persistence** — only a zoom level you chose is saved to the connection config (debounced 2 seconds) and restored when the connection is reopened; the level Fit works out for a narrow panel is never saved. A connection saved at 100% opens in Fit. A connection that an earlier version saved at a reduced level (for example 60% after a narrow panel) keeps it until you press Actual Size or Ctrl+0
 
 **Credential Autofill:**
 When a connection has stored credentials (username/password), the embedded browser can fill login forms:
@@ -2440,11 +2478,15 @@ rustconn-cli update "My RDP" --window-mode external
 
 - **Switch** — Click tab or Ctrl+Tab / Ctrl+Shift+Tab
 - **Close** — Click X or press Ctrl+Shift+W (Ctrl+W also works when no terminal has focus; in a terminal it goes to the shell)
+
+- **Closing a connected tab asks first** — closing a tab whose session is connected (X, middle-click, the Tab Overview's close button, **Close Tab…** in the tab menu, Ctrl+Shift+W, or Ctrl+W when no terminal has focus) shows **Close Connected Tab?** with the session's name. **Cancel** is the default and the Escape answer, so an Enter typed into a password prompt keeps the session; **Close Tab** ends it. Nothing changes until you answer. The dialog shows no terminal text. A terminal session counts as connected from the first text its client prints, so a host-key question or a `Password:` prompt already counts, and so does an error line such as "Could not resolve hostname" until the client exits a moment later. An RDP or VNC session counts from its first frame, a Web page once the browser starts to show it. A tab that is still connecting, a disconnected one (the Reconnect banner), a local shell and a close RustConn makes itself (**Disconnect** in the sidebar, scripts, clusters, a session that ends by itself) close without asking, and a tab hosting a split keeps its own three-answer dialog. **Close Others**, **Close to the Left**, **Close to the Right**, **Close All Tabs** and **Close All Ungrouped** ask once for the whole batch when it holds a connected tab, in the same dialog as the split-view warning. Turn the question off with **Confirm before closing a connected tab** in **Settings → Interface → Window** (on by default, also for an existing configuration). The same question, rule and setting apply to a detached session window (its X button and Ctrl+W) and to a session group window (a tab's X, middle-click and Ctrl+W, and closing a window that holds a single connected session); a group window with two or more sessions keeps its **Close this window?** question, and moving a session back to the main window, closing the application and a session that ended never ask
 - **Reorder** — Drag tabs
 - **Tab Overview** — Click the grid icon (▦) at the right end of the tab bar, or press **Ctrl+Shift+O**, to open a full-screen grid view of all open tabs. Useful when you have many tabs open and need to visually locate a session. Click any thumbnail to switch to it.
 - **Tab Switcher** — Press **Ctrl+%** (or open Command Palette with **Ctrl+P** and type `%`) to fuzzy-search across all open tabs by name. Results show protocol type and tab group. Select and press Enter to switch instantly.
 - **Edit Connection** — Right-click a tab → **Edit Connection…** opens the editor for that tab's saved connection, whatever is selected in the sidebar (0.22.15+). Tabs with no saved connection behind them — the Welcome tab, a local shell, a quick connection — do not show it.
 - **Duplicate Tab** — Right-click a tab → **Duplicate Tab** opens another session of the tab's saved connection in a new tab, the same as **Open New Session** in the sidebar, whatever is selected there ([#437](https://github.com/totoshko88/RustConn/issues/437)). It is shown on the same tabs as **Edit Connection…**. A password you typed by hand for the first session is not reused; the new session asks again unless the password is saved.
+- **Copy** — Right-click a tab → **Copy ▸** lists that tab's connection fields (Host, Port, Address, Username, Password, SSH Command and custom properties), the same submenu the sidebar offers. It appears when that saved connection has at least one field to copy; a tab with no saved connection, or one with nothing to copy, still offers **Edit Connection…** and **Duplicate Tab** but no empty submenu. **Ctrl+Alt+C** copies just the **Address** of the active tab; in a split, use the focused pane.
+- **Connection Details** — Click the information button (ⓘ) at the right end of the tab bar, next to Tab Overview, to see the active tab's connection with a copy button on every field (issue [#521](https://github.com/totoshko88/RustConn/issues/521)). See [Copy Menu](#copy-menu) for what each field copies.
 - **Pin Tab** — Right-click a tab → **Pin Tab**. Pinned tabs stay at the left edge of the tab bar and are never scrolled out of view. Useful for long-running sessions you need constant access to. Right-click again → **Unpin Tab** to restore normal behavior.
 - **Save Output** — Right-click a terminal tab → **Save Output…** to write the session's full scrollback to a plain-text file (issue [#371](https://github.com/totoshko88/RustConn/issues/371)). A file chooser opens with a name derived from the session. The whole buffer is saved — its length is bounded by **Settings → Terminal → Scrollback lines** — so raise that limit beforehand if you need more history in the file. The item appears only for terminal sessions (SSH, local shell, Telnet, Serial); embedded RDP/VNC/Web tabs have no text buffer and do not show it. In a split tab the **focused pane** is saved — click the pane you want first, then open the menu.
 
@@ -2458,7 +2500,7 @@ Sessions shown through an external viewer (xfreerdp, vncviewer, or an external S
 - **Split Right** — Ctrl+Shift+S splits the current tab into a left and a right pane
 - **Close Pane** — Ctrl+Shift+X closes the focused pane; if only one pane remains, the split is dissolved and the session returns to normal tab mode
 - **Remove Split** — Ctrl+Shift+J, **Remove Split** in the split tab's context menu or in a pane header's menu, or **Remove Split** in the command palette, returns every session of the split to its own tab without closing any of them. On a tab that is not split it does nothing
-- **Closing a split tab** — a split lives in the tab of its first (owner) session; the other sessions have no tab of their own while they are in the split. The tab's title names the focused pane, which is not always the owner. Closing a tab whose split shows two or more sessions (X, middle-click, **Close Tab…** in the tab menu, or Ctrl+Shift+W) asks first. The dialog says which session the tab belongs to and lists the other sessions it shows (the first three, then how many more), and offers three answers: **Remove Split** (the default, Enter) returns every session to its own tab and closes none of them, the same as Ctrl+Shift+J; **Close All Sessions** disconnects the owner and every other session of the split; **Cancel** (Escape) keeps the tab as it was. Ctrl+Shift+W always acts on the tab, so it asks about the whole split even when another pane has focus (while a terminal has focus Ctrl+W goes to the shell and does not close the tab). **Close Others**, **Close to the Left**, **Close to the Right**, **Close All Tabs** and **Close All Ungrouped** ask once for the whole batch when it includes a split tab, and confirming closes the other sessions of those splits too; **Close All in Group** says so in its own confirmation. Closing one pane's session never asks: use **Close Pane** in the pane header's menu or Ctrl+Shift+X, or **Disconnect** in the sidebar. Scripts, clusters, a session that ends by itself and closing the window do not show this dialog either. To take one session out of the split, use **Move to Own Tab**
+- **Closing a split tab** — a split lives in the tab of its first (owner) session; the other sessions have no tab of their own while they are in the split. The tab's title names the focused pane, which is not always the owner. Closing a tab whose split shows two or more sessions (X, middle-click, **Close Tab…** in the tab menu, or Ctrl+Shift+W) asks first. The dialog says which session the tab belongs to and lists the other sessions it shows (the first three, then how many more), and offers three answers: **Remove Split** (the default, Enter) returns every session to its own tab and closes none of them, the same as Ctrl+Shift+J; **Close All Sessions** disconnects the owner and every other session of the split; **Cancel** (Escape) keeps the tab as it was. Ctrl+Shift+W always acts on the tab, so it asks about the whole split even when another pane has focus (while a terminal has focus Ctrl+W goes to the shell and does not close the tab). **Close Others**, **Close to the Left**, **Close to the Right**, **Close All Tabs** and **Close All Ungrouped** ask once for the whole batch when it includes a split tab, and confirming closes the other sessions of those splits too; **Close All in Group** says so in its own confirmation. Closing one pane's session never asks: use **Close Pane** in the pane header's menu or Ctrl+Shift+X, or **Disconnect** in the sidebar. Scripts, clusters and a session that ends by itself do not show this dialog either, and closing the window asks in its own dialog. To take one session out of the split, use **Move to Own Tab**
 - **Focus Next Pane** — Ctrl+` cycles focus between panes
 - **Split with Other Tabs** — right-click a tab and choose **Split with Other Tabs…** or press **Ctrl+Shift+K** while that tab is active (rebind it in **Settings ▸ Interface ▸ Keyboard Shortcuts**). A dialog lists every other tab that can join; tick the ones you want — with the keyboard use Tab to move and Space to tick — and press **Split**. That tab becomes the split's tab and the ticked tabs fill a balanced grid around it (2 tabs side by side or stacked to suit the window's shape, 4 tabs as 2×2, and so on), the same grid a restored workspace uses. The sessions are moved, not reconnected, and each one's own tab disappears while it is in the split. Tabs that cannot be split (external-viewer sessions, tabs in another window) are not listed. The item is hidden on a tab that already hosts a split; use **Remove Split** first, or **Select Tab…** in an empty pane to add one more session. To change the arrangement afterwards, drag the pane headers.
 - **Select Tab** — click the "Select Tab..." button in an empty pane to pick which session to display; sessions already in other split views show a colored indicator
@@ -2466,7 +2508,7 @@ Sessions shown through an external viewer (xfreerdp, vncviewer, or an external S
 - **Tab Overview** — split-view tabs render correctly in Tab Overview (Ctrl+Shift+O) with live thumbnails showing the split layout
 - **Divider ratio is remembered** — when a split layout is saved in a [workspace profile](#workspace-profiles), the position of the divider (for example a 30/70 split) is saved with it and restored, not reset to an even 50/50. Multi-panel grids restore their shape; the balanced sub-panels open evenly.
 
-Embedded viewers adapt to narrow panels: the RDP and VNC toolbar moves its buttons into its **More actions** (⋮) menu as it runs out of room (View Only and the menu itself stay visible), and the remote desktop rescales to fully fill a small or oddly-shaped panel. The same adaptation applies to a single embedded tab in a small or narrow application window. Keystroke broadcast (Ctrl+Shift+B) applies only to terminals — its toggle appears when a split holds at least two terminal sessions and a terminal panel is focused, and mirroring never targets an embedded remote desktop.
+Embedded viewers adapt to narrow panels: the RDP and VNC toolbar moves its buttons into its **More actions** (⋮) menu as it runs out of room (View Only, Actual Size and the menu itself stay visible), and the remote desktop rescales to fully fill a small or oddly-shaped panel (unless Actual Size is on). The same adaptation applies to a single embedded tab in a small or narrow application window. Keystroke broadcast (Ctrl+Shift+B) applies only to terminals — its toggle appears when a split holds at least two terminal sessions and a terminal panel is focused, and mirroring never targets an embedded remote desktop.
 
 Each occupied pane can be acted on in two ways. First, when the connection-name **headers** are shown (the default), right-click the pane's **header** for a context menu — **Reconnect** (only once the session has ended), **Move to Own Tab** (returns the session to its own tab without closing it; not on the pane of the split's owner, where it would do what **Remove Split** does), **Move to New Window**, **Remove Split**, and **Close Pane** — and on a touchscreen, long-press the header for the same menu. Closing this way takes two deliberate steps (open the menu, pick Close), so it is not second-guessed with a confirmation. The menu lives on the header rather than the pane body on purpose: a terminal or remote-desktop pane handles its own right-click (a terminal's Copy/Paste menu, for example), so putting the pane menu on the body would either fight that menu or suppress it. Second — independently of the headers — each occupied pane shows a small arrow indicator (◂) at the top-right corner; hovering or clicking it reveals **Move to Own Tab** and **Close**, and the buttons hide after a short delay. Because this hover reveal is a single easy-to-mis-click gesture, **Close** here first asks for confirmation before disconnecting a live session. The header labels and the hover corner buttons each have their own switch and do not hide one another — the small arrow stays available whether or not the names are shown. If you find the hover arrow distracting, turn it off entirely with **Settings ▸ Interface ▸ Window ▸ Hide hover controls in split panes** (off by default); with it hidden, the header context menu and the sidebar connection menu still provide close and detach.
 
@@ -2481,14 +2523,14 @@ A session can be moved out of the main window into a window of its own — usefu
 - **Detach** — Right-click a tab → **Move to New Window**, or press **Ctrl+Shift+M**. The tab leaves the main window and the session appears in its own window, focused and ready for input. You can also detach straight from the **sidebar**: right-click the connection → **Move to New Window**. From the sidebar this works even on a session that is currently in a split pane or sitting in a background tab — a split pane is popped out of the split first and then moved to its own window, in one step.
 - **Attach** — Click the restore button in the detached window's header bar (**Move to Main Window**), or press **Ctrl+Shift+M** again while that window has focus. The session returns to a tab with the same title, icon, tab group, and color it had before, and the now-empty window closes.
 - **Drag a tab** — Drag a tab out of the tab bar and drop it where no RustConn window is: a new window opens with that session in a tab. Drop it anywhere on another RustConn window — its tab bar, its title or its content — to move it there: at the place you drop it on the tab bar, last otherwise. This works from the main window to a tabbed window (one opened this way, or a [cluster opened in its own window](#clusters)), back to the main window, and between two tabbed windows, also with the only tab of a window, whose window then closes. The session is handed over as with **Move to New Window**, so nothing reconnects. A tab dropped into a window with **Tab Broadcast** on turns that broadcast off. A tab that cannot leave the main window (a split tab, an external viewer) stays where it was and the reason is shown. If you let go of a tab by mistake outside every window, drag it back from the new window.
-- **Tab menu in a tabbed window** — Right-click a tab in a tabbed window (one opened by dragging a tab out, or a [cluster opened in its own window](#clusters)) for a short form of the main window's tab menu: **Rename Tab…**, **Activity Monitor ▸**, **Duplicate Tab**, and for a terminal tab also **Save Output…**, **Terminal Theme…**, **Record Script…** (or **Stop Script Recording**) and **Share Session (read-only)** (or **Stop Sharing**), as in [#460](https://github.com/totoshko88/RustConn/issues/460). Every item acts on the tab you right-clicked, not on the selected one. **Duplicate Tab** opens the new session in the main window, which is brought to the front. Pinning, tab groups, tab broadcast, splits and the close variants belong to the main window's tab list and are not offered here.
+- **Tab menu in a tabbed window** — Right-click a tab in a tabbed window (one opened by dragging a tab out, or a [cluster opened in its own window](#clusters)) for a short form of the main window's tab menu: **Rename Tab…**, **Activity Monitor ▸**, **Duplicate Tab**, **Copy ▸**, and for a terminal tab also **Save Output…**, **Terminal Theme…**, **Record Script…** (or **Stop Script Recording**) and **Share Session (read-only)** (or **Stop Sharing**), as in [#460](https://github.com/totoshko88/RustConn/issues/460). Every item acts on the tab you right-clicked, not on the selected one. **Duplicate Tab** opens the new session in the main window, which is brought to the front. **Copy ▸** lists the right-clicked tab's connection fields. Pinning, tab groups, tab broadcast, splits and the close variants belong to the main window's tab list and are not offered here.
 - **Choose a monitor** — With two or more monitors connected, the tab menu also offers one **Move to New Window on Monitor N** item per monitor (for example "Monitor 2 (DP-1)"), listed flat below **Move to New Window**, not in a submenu. The window opens fullscreen on the chosen monitor, because Wayland does not let an application place a window at specific coordinates, and a toast tells you to press **F11** to leave fullscreen. With a single monitor these items are not shown.
 
 **Supported sessions:** everything RustConn renders itself — terminal sessions (SSH, Local Shell, Telnet, Serial, Kubernetes, MOSH, Zero Trust, and SFTP in mc mode) plus embedded RDP, embedded VNC, and embedded Web.
 
 **Not offered for:** sessions handed to an external viewer (SPICE, or RDP/VNC in External Window mode), which already run in their own operating-system window. On a **split tab** the tab menu's **Move to New Window** is hidden (a session in a split cannot be detached while the split stands); remove the split first, or use the sidebar's **Move to New Window**, which pops the pane out and detaches it in one step.
 
-A detached window behaves like the main window in the ways listed here, and lacks the rest: it has no tab context menu (so no Pin, Set Group, Monitor, Save Output or Duplicate Tab), no Tab Overview or Tab Switcher, no Tab Broadcast or split view, and the snippet entries of the terminal menu are not available in it. Copy, paste, terminal search, close, and fullscreen (F11) act on the session in that window and never on a session in the main window, the keyboard passthrough toggle works from there as well, and toasts raised by that session appear in it. Its header bar has a menu (F10, suspended in passthrough mode like the main window's) with Settings, Keyboard Shortcuts, Help and About; **Ctrl+,** opens Settings in the main window and raises it, and Keyboard Shortcuts (Ctrl+?) and About open in the detached window itself. Compact-interface and layout-independent accelerator handling apply the same way as in the main window.
+A detached window behaves like the main window in the ways listed here, and lacks the rest: it has no tab context menu (so no Pin, Set Group, Monitor, Save Output or Duplicate Tab), no Tab Overview or Tab Switcher, no Tab Broadcast or split view, and the snippet entries of the terminal menu are not available in it. Copy, **Ctrl+Alt+C** (Copy Address of that window's connection), paste, terminal search, close, and fullscreen (F11) act on the session in that window and never on a session in the main window, the keyboard passthrough toggle works from there as well, and toasts raised by that session appear in it. Its header bar has a menu (F10, suspended in passthrough mode like the main window's) with Settings, Keyboard Shortcuts, Help and About; **Ctrl+,** opens Settings in the main window and raises it, and Keyboard Shortcuts (Ctrl+?) and About open in the detached window itself. Compact-interface and layout-independent accelerator handling apply the same way as in the main window.
 
 **Lifecycle:**
 - **Closing a detached window ends its session** — the same teardown as closing its tab: the child process is stopped, SSH tunnels are dropped, and the sidebar status and history entry are updated. Ctrl+Shift+W inside a detached window closes only that session (Ctrl+W does the same when no terminal has focus; in a terminal it goes to the shell).
@@ -2508,6 +2550,8 @@ The sidebar marks a connection's state with a small icon between the protocol ic
 - no icon — not connected
 
 Other marks on a row: a star for a favorite, a note icon when the connection has a description (the tooltip shows it), a red record dot while a session is recorded, a window emblem when the session runs in an external viewer, and a small filled square, in the pane's colour, when it is part of a split view. Each has a screen-reader label.
+
+**Tab marks (issue #512):** a tab shows its state beside the title, never by colouring the title (libadwaita has no supported per-tab text colour). A tab whose attempt is still running shows a spinner in place of its icon, until the session's first sign of life (the first text a terminal client prints, the first RDP or VNC frame, a committed Web page) or until the attempt fails. A tab whose session has ended shows a red disc with a white cross and the tooltip "Session disconnected", the same on light and dark themes. A tab with new output, silence or a finished command keeps the existing needs-attention line and its notification icon. One mark shows at a time, in this order: split colour, disconnected, command notification, View Only. The marks are fixed pixels, so they do not follow a high-contrast theme. Not verified with a screen reader: the tooltip may not be announced.
 
 ### Session Restore
 
@@ -2993,7 +3037,7 @@ Right-click inside a terminal tab → **Record Script…**, type the commands yo
 | `print <text>` | Print an ANSI-coloured message on the terminal |
 | `ask "<prompt>" [hide] [default "<value>"] <var>` | Ask the user for input; `hide` masks it, `default` pre-fills it |
 | `msg <text> [ok]` | Show a message window (optionally with an OK button) |
-| `start <name-or-uuid> [manual] [-> uuid,tmp]` | Start a session; optionally record its ids |
+| `start <name-or-uuid> [manual] [cluster=<name-or-uuid>] [-> uuid,tmp]` | Start a session; optionally record its ids. With `cluster=`, the session's tab joins that cluster's tab group, as a tab opened from the Clusters dialog does. The connection need not be a member of the cluster; an unknown cluster ends the script with an error |
 | `select <name-or-uuid> [-> uuid,tmp]` | Select an open session |
 | `stop <session-var>` | Close a session |
 | `split <a> <b> [vertical]` | Split two sessions into a shared layout |
@@ -4126,13 +4170,15 @@ Download and install additional CLI tools from inside the application. In the Fl
 - Not verified (no hash is published for the "latest" download): AWS CLI, AWS SSM Plugin, Google Cloud CLI, Cloudflare Tunnel and 1Password CLI. RustConnRu logs a warning and the dialog marks these rows **Unverified**.
 - Installed with `pip`, without hash pinning (also marked **Unverified**): Azure CLI, OCI CLI and pywinrm.
 
-Programs outside these lists are not installed by Components. FreeRDP is not offered as a download, and `evil-winrm`, KeePassXC and `remote-viewer` come from your system (see [WinRM](#winrm-windows-powershell)). TigerVNC is the one protocol client in the native Linux allow-list.
+Programs outside these lists are not installed by Components. FreeRDP is not offered as a download, and KeePassXC and `remote-viewer` come from your system. TigerVNC (x86_64 only) and `evil-winrm` are the protocol clients in the native Linux allow-list (see [WinRM](#winrm-windows-powershell)).
 
 **Installation Location:** `~/.var/app/io.github.zbndev.RustConnRu/cli/` in the Flatpak, `$SNAP_USER_DATA/cli/` in the upstream Snap, `~/.local/share/rustconn/cli/` (or `$XDG_DATA_HOME/rustconn/cli/`) on native Linux.
 
 #### Native Linux managed installs
 
-On native Linux the Components dialog offers Teleport, HashiCorp Boundary, Hoop.dev, Proton Pass CLI and kubectl, plus Bitwarden CLI and TigerVNC on x86_64. Downloads require a pinned or vendor-published SHA-256. Unverified components, Tailscale (which needs its system daemon), the SSM plugin `.deb` and `evil-winrm` are not offered.
+On native Linux the Components dialog offers Teleport, HashiCorp Boundary, Hoop.dev, Proton Pass CLI, kubectl and `evil-winrm`, plus Bitwarden CLI and TigerVNC on x86_64. Downloads require a pinned or vendor-published SHA-256. Unverified downloads, Tailscale (which needs its system daemon) and the SSM plugin `.deb` are not offered.
+
+**evil-winrm (a Ruby gem).** RustConnRu never installs Ruby. **Install** checks first that the system has Ruby 2.7 or newer, the `gem` command, a C compiler, `make` and Ruby's development files (`ruby.h`), because some of the gem's dependencies are compiled. Then the pinned gem file (4.1) is downloaded from RubyGems and checked against its SHA-256 before RubyGems runs. RubyGems installs it and its dependencies in a private gem home under `<install location>/evil-winrm/`. The dependencies are not pinned, so the row carries the **Unverified** badge. A launcher in `evil-winrm/bin` is on the application's session `PATH`; **Uninstall** removes the whole folder. Flatpak uses the host's copy, and Snap cannot run it.
 
 - **System first.** A managed copy is used only when the system has no such tool. Settings → **Clients** labels each row **System** or **RustConnRu**, so you can see which copy a session will run.
 - **Consent before download.** Install and Update show the URL, version, size and checksum status. A version or size that is not known before the download is shown as **unknown**. A vendor-published checksum is fetched from the vendor at install time: it catches a corrupted or truncated download, not a compromised vendor.
@@ -4283,7 +4329,7 @@ set -g set-clipboard external   # forward OSC 52 from the pane to the client
 set -g allow-passthrough on     # let wrapped sequences through untouched
 ```
 
-**Keep on reconnect:** When enabled (the default), reconnecting a terminal session keeps the previous session's output instead of clearing the terminal, so output from before an idle-timeout disconnect stays readable. A dim `── Reconnected at … ──` rule marks where the new session begins, and the view returns to the bottom. Applies to sessions that reconnect in place — SSH, Telnet, Serial, Kubernetes, Mosh and custom commands — and is bounded by the Scrollback line limit like any other history. Disable it to get a cleared terminal on every reconnect.
+**Keep on reconnect:** When enabled (the default), reconnecting a terminal session keeps the previous session's output instead of clearing the terminal, so output from before an idle-timeout disconnect stays readable. A dim `── Reconnected at … ──` rule marks where the new session begins, and the view returns to the bottom. Expect rules re-armed by the reconnect match only below that rule, so they never answer a prompt the previous session left on screen. Applies to sessions that reconnect in place — SSH, Telnet, Serial, Kubernetes, Mosh and custom commands — and is bounded by the Scrollback line limit like any other history. Disable it to get a cleared terminal on every reconnect.
 
 **Local Shell group:** Command — custom command to run in Local Shell tabs instead of the default login shell (e.g. `fish`, `bash --norc`, `neofetch && bash`). Leave empty for system default.
 
@@ -4305,7 +4351,7 @@ set -g allow-passthrough on     # let wrapped sequences through untouched
 
 **Rendering** chooses which GTK renderer draws the interface. Leave it on **Automatic** unless the interface is sluggish: RustConn then uses the GPU renderer, except where it is known to behave worse than software rasterisation — X11 sessions whose compositor paints menus blank until you hover them, and macOS running inside a virtual machine, where the virtual GPU offers no accelerated OpenGL and the GPU path becomes both slow and CPU-hungry. **Software (Cairo)** forces software rasterisation everywhere; pick it if the interface lags, scrolls in steps, or responds late to typing in an environment the automatic choice does not recognise. **Hardware (GPU)** forces the GPU renderer, which is the setting for an X11 session with a driver that works fine. A `GSK_RENDERER` environment variable, if you set one, overrides all three. The choice applies on the next start, because GTK reads it while it opens the first window.
 
-**Window group:** Remember size (restore window geometry on startup), Show connection in window title (appends the active connection name so time-tracking tools can attribute usage; off by default for privacy), Show hierarchy path in header (shows the active connection's group path — e.g. `AWS Test Lab / Prod` — as a subtitle under the connection name in the content header, GNOME-breadcrumb style; off by default, updates when the active tab changes, and is blank for a connection that sits in the root with no parent group; independent of the window title, so time-tracking tools are unaffected), Show connection name in split panes (compact per-pane header; on by default for new installations, while an existing configuration keeps its stored value — also serves as the pane drag handle), Hide hover controls in split panes, Show directional tab-close items (close tabs to the left/right/others in the tab menu).
+**Window group:** Remember size (restore window geometry on startup), Show connection in window title (appends the active connection name so time-tracking tools can attribute usage; off by default for privacy), Show hierarchy path in header (shows the active connection's group path — e.g. `AWS Test Lab / Prod` — as a subtitle under the connection name in the content header, GNOME-breadcrumb style; off by default, updates when the active tab changes, and is blank for a connection that sits in the root with no parent group; independent of the window title, so time-tracking tools are unaffected), Show connection name in split panes (compact per-pane header; on by default for new installations, while an existing configuration keeps its stored value — also serves as the pane drag handle), Hide hover controls in split panes, Show directional tab-close items (close tabs to the left/right/others in the tab menu), Confirm before closing a connected tab (on by default; closing a tab with a live session asks first, tabs that are connecting, disconnected or local shells close at once; detached and group windows follow it too).
 
 **Connections group:** Open a new session on every double-click — off by default, so a double-click on a connection that is already running focuses that session instead of duplicating it (hold Shift or Ctrl, or use right-click → Open New Session, to force a second one). Turn it on if you routinely keep several concurrent sessions on the same host: every double-click then starts another session, and the modifier is no longer needed. On a running connection the first item of the sidebar context menu reads **Show Session** instead of **Connect**: it brings up the newest live session (or shows the "Already running in an external window" hint), whatever this setting says, and **Open New Session** in the same menu starts another one.
 
@@ -4317,7 +4363,7 @@ Also in this group: **Auto-hide the sidebar on connect**, and **Open tunnelled b
 
 **Session Restore group:** Enabled, Ask first, Max age (1–168 hours).
 
-**Keyboard Shortcuts group:** Customizable keyboard shortcuts for 49 actions across 6 categories (Application, Connections, Navigation, Terminal, Split View, View). Record button to capture key combinations. Per-shortcut Reset and Reset All to Defaults.
+**Keyboard Shortcuts group:** Customizable keyboard shortcuts for 50 actions across 6 categories (Application, Connections, Navigation, Terminal, Split View, View). Record button to capture key combinations. Per-shortcut Reset and Reset All to Defaults.
 
 ### Secrets page
 
@@ -4597,6 +4643,8 @@ Files saved by Remote Desktop Connection (UTF-16 with a byte-order mark) and UTF
 ```bash
 xdg-mime default io.github.zbndev.RustConnRu.desktop application/x-rdp
 ```
+
+**macOS:** the app bundle lists `.rdp` and `.vv` files, so **Open With → RustConnRu** in Finder opens them, also when RustConnRu is already running. A double-click keeps using the program that owns the type now. To make RustConnRu the default, choose a file in Finder, press Cmd+I, pick RustConnRu under **Open with** and press **Change All…**.
 
 ### Virt-Viewer (.vv) File Association
 
@@ -5380,6 +5428,19 @@ printf '\033[H\033[2J\033[3J'
 alias clear='printf "\033[H\033[2J\033[3J"'
 ```
 
+### Dead Keys Do Nothing in Terminals on KDE Plasma
+
+On KDE Plasma with **Plasma Keyboard** as the Virtual Keyboard (the default on Fedora KDE), a dead key followed by a letter (`¨` then `o`) types only the letter in a terminal, and a Compose sequence types nothing useful. This happens in every VTE terminal (RustConnRu, Ptyxis, GNOME Console) but not in Konsole, in xterm or in RustConnRu's other text fields, and not in an embedded RDP session, where Windows does the composing. Plasma Keyboard skips composing for terminal fields, and GTK 4.20 and later leaves composing to the desktop's input method under Wayland.
+
+Any of these works:
+
+- **Settings → Terminal → Compose dead keys in RustConnRu** (Linux only). GTK then composes the keys itself, in RustConnRu only. It applies when you save Settings, and turning it off puts the previous input method back.
+- System Settings → Keyboard → Virtual Keyboard → **IBus Wayland**.
+- Flatpak: `flatpak override --user --env=GTK_IM_MODULE=simple io.github.zbndev.RustConnRu`. Undo it with `flatpak override --user --reset io.github.zbndev.RustConnRu`.
+- Native package: start RustConnRu with `GTK_IM_MODULE=simple`, for example `Exec=env GTK_IM_MODULE=simple rustconn` in a copy of the desktop file under `~/.local/share/applications/`.
+
+> **Note:** The switch and `GTK_IM_MODULE=simple` both turn off IBus and Fcitx in RustConnRu, so Chinese, Japanese and Korean input (and any other IBus or Fcitx input method) stops working there. If you need those, use the IBus Wayland route instead. A `GTK_IM_MODULE` already set in the environment takes precedence over the switch.
+
 ### Flatpak Permissions
 
 1. **File access:** `flatpak override --user --filesystem=home io.github.zbndev.RustConnRu`
@@ -5486,6 +5547,7 @@ Note: Sidebar-scoped shortcuts (F2, Delete, Ctrl+E, Ctrl+D, Ctrl+C, Ctrl+V, Left
 | Shortcut | Action |
 |----------|--------|
 | Ctrl+Shift+C | Copy |
+| Ctrl+Alt+C | Copy Address (the active tab's connection) |
 | Ctrl+Shift+V | Paste |
 | Ctrl+Shift+F | Terminal Search |
 | Ctrl+W / Ctrl+Shift+W | Close Tab. While a terminal has focus, Ctrl+W goes to the shell and only Ctrl+Shift+W closes the tab. With no tab open, Ctrl+W closes the window; with a dialog open, it closes the dialog |

@@ -111,6 +111,9 @@ impl MainWindow {
                 // Apply the tab menu's directional-close visibility setting
                 notebook.set_show_directional_close(settings.ui.show_directional_tab_close);
 
+                // Apply whether closing a connected tab asks first (issue #505)
+                notebook.set_confirm_close_connected(settings.ui.confirm_close_connected_tab);
+
                 // Apply the auto-capture shortcuts setting for remote desktop sessions
                 notebook.set_auto_capture_shortcuts(settings.ui.remote_desktop_auto_capture_shortcuts);
 
@@ -175,9 +178,45 @@ impl MainWindow {
                     // choices have made stale.
                     let secrets_before_save = state_mut.settings().secrets.clone();
                     let secrets_for_keyring = settings.secrets.clone();
+                    let builtin_compose = settings.terminal.builtin_compose;
+                    // Settings → Connection (the global jump host) is part of
+                    // every inheriting connection's route. A change made here is
+                    // the user's own, so it is recorded as the known route
+                    // instead of asking about each connection (issue #515).
+                    let route_before = (state_mut.settings().network != settings.network)
+                        .then(|| state_mut.remembered_route_snapshot());
                     if let Err(e) = state_mut.update_settings(settings) {
                         tracing::error!(%e, "Failed to save settings");
+                        // The dialog closes either way, so without this the user
+                        // would take the change for saved. After a restored
+                        // backup nothing is written until the next start.
+                        crate::toast::show_toast_on_window(
+                            &window_clone,
+                            &crate::i18n::i18n(
+                                "Settings were not saved. If you just restored a backup, restart RustConnRu and try again.",
+                            ),
+                            crate::toast::ToastType::Error,
+                        );
                     } else {
+                        if let Some(before) = &route_before {
+                            state_mut.absorb_local_route_change(before);
+                        }
+                        // Settings → Terminal → Compose dead keys (issue #486).
+                        //
+                        // Deferred to idle: changing `gtk-im-module` makes GTK
+                        // rebuild input contexts and emit signals right away, and
+                        // a handler that reached the sidebar rebuild panicked on
+                        // the state this scope holds mutably (RefCell already
+                        // mutably borrowed, `sorting.rs`).
+                        glib::idle_add_local_once(move || {
+                            crate::terminal::builtin_compose::apply_builtin_compose(
+                                builtin_compose,
+                            );
+                        });
+                        // A KeePass password, a Bitwarden unlock or another
+                        // backend set here can answer a secret global variable
+                        // that a recent connect found unreadable (issue #516).
+                        crate::vault_ops::forget_global_secret_misses();
                         // Non-blocking feedback that settings were persisted.
                         crate::toast::show_toast_on_window(
                             &window_clone,

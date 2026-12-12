@@ -305,6 +305,10 @@ pub struct SkippedBastion {
     pub fallback: rustconn_core::connection::jump_chain::BastionFallback,
 }
 
+/// Held by [`AppState::spawn_credential_resolution`] workers so that the vault
+/// reads of a bulk connect run one after another.
+static CREDENTIAL_RESOLVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Bundles the parameters needed for blocking credential resolution.
 ///
 /// This avoids `clippy::too_many_arguments` on `resolve_credentials_blocking`.
@@ -794,13 +798,22 @@ impl AppState {
     /// global jump host is part of the route and a change to it is caught.
     #[must_use]
     fn current_route(&self, conn: &Connection) -> rustconn_core::connection::Route {
-        let groups = self.list_groups_owned();
-        let network = self.settings().network.clone();
+        self.route_with(conn, &self.list_groups_owned(), &self.settings().network)
+    }
+
+    /// [`Self::current_route`] against `groups` and `network` handed in, so a
+    /// snapshot of many connections clones the groups once.
+    fn route_with(
+        &self,
+        conn: &Connection,
+        groups: &[rustconn_core::models::ConnectionGroup],
+        network: &rustconn_core::config::NetworkSettings,
+    ) -> rustconn_core::connection::Route {
         let jump = rustconn_core::connection::gateway_failover::gateway_route_by(
             conn,
             |id| self.get_connection(id),
-            &groups,
-            &network,
+            groups,
+            network,
         );
         let password_source = match &conn.password_source {
             rustconn_core::models::PasswordSource::None => "none".to_string(),
@@ -816,6 +829,52 @@ impl AppState {
             username: conn.username.clone().unwrap_or_default(),
             password_source,
             jump,
+        }
+    }
+
+    /// The current route of every connection that has a remembered one.
+    ///
+    /// Take it **before** applying an edit the user made in one of RustConn's
+    /// own editors, and hand it to [`Self::absorb_local_route_change`] after.
+    #[must_use]
+    pub fn remembered_route_snapshot(
+        &self,
+    ) -> std::collections::HashMap<Uuid, rustconn_core::connection::Route> {
+        let groups = self.list_groups_owned();
+        let network = &self.settings().network;
+        let memory = self.routing_memory.borrow();
+        self.list_connections()
+            .into_iter()
+            .filter(|c| memory.knows(c.id))
+            .map(|c| (c.id, self.route_with(c, &groups, network)))
+            .collect()
+    }
+
+    /// Records the route change a local edit caused as the known route.
+    ///
+    /// `before` is [`Self::remembered_route_snapshot`] taken ahead of the edit.
+    /// Only a connection whose remembered route equals what it was **before**
+    /// moves, so a change that arrived by sync, import or a hand-edited file
+    /// still differs and still asks (see `routing_memory`). Call this only for
+    /// edits the user made in RustConn's editors, never from sync or import.
+    pub fn absorb_local_route_change(
+        &self,
+        before: &std::collections::HashMap<Uuid, rustconn_core::connection::Route>,
+    ) {
+        if before.is_empty() {
+            return;
+        }
+        let after = self.remembered_route_snapshot();
+        let changed = self
+            .routing_memory
+            .borrow_mut()
+            .absorb_local_change(before, &after);
+        if changed == 0 {
+            return;
+        }
+        tracing::info!(changed, "Recorded a local route change as the known route");
+        if let Err(e) = self.routing_memory.borrow().save_default() {
+            tracing::warn!(error = %e, "Failed to persist connection routing memory");
         }
     }
 
@@ -985,6 +1044,18 @@ impl AppState {
         // Spawn blocking operation in background thread
         crate::utils::spawn_blocking_with_callback(
             move || {
+                // One vault read at a time. "Connect All" on a group starts one
+                // of these per connection, and each `keepassxc-cli` run pays the
+                // database's full KDF cost (memory and CPU). Run side by side
+                // they overrun the 10 s read budget, and every connection then
+                // reports the backend as unreadable. Taken here and not in
+                // `resolve_credentials_blocking`, which the GTK thread also
+                // calls and must never wait on a queue.
+                // ponytail: one lock for all backends; a fast backend queues
+                // behind a slow one. Key it by backend if that is ever felt.
+                let _one_at_a_time = CREDENTIAL_RESOLVE_LOCK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 Self::resolve_credentials_blocking(CredentialResolutionContext {
                     connection,
                     groups,
@@ -2092,6 +2163,9 @@ impl AppState {
         if loaded.apply(&mut self.settings.secrets) {
             self.secret_manager
                 .rebuild_from_settings(&self.settings.secrets);
+            // A connect made before the keyring answered may have found a secret
+            // global variable unreadable; with the passphrases in, ask again.
+            crate::vault_ops::forget_global_secret_misses();
         }
         self.keyring_gate.open(Some(StartupSnapshot {
             secrets: self.settings.secrets.clone(),
@@ -2144,6 +2218,8 @@ impl AppState {
                 "Portable passphrase stored in settings; no portable backend is configured"
             );
         }
+        // A secret global variable the locked store could not answer is asked again.
+        crate::vault_ops::forget_global_secret_misses();
     }
 
     /// Reports whether the portable credential store is unlocked this session.
