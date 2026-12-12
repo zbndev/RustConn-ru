@@ -73,6 +73,10 @@ impl TerminalNotebook {
     /// A failure tab the connection already has is replaced, so a repeated
     /// **Connect All** leaves one tab per failing connection.
     pub fn show_connection_failure(&self, failure: &ConnectionFailure) {
+        // A start that fails will not bring the tab a cluster registration is
+        // waiting for, and a registration left behind would pull the
+        // connection's next, unrelated tab into the cluster.
+        self.forget_cluster_pending(failure.connection_id);
         tracing::info!(
             connection_id = %failure.connection_id,
             has_reason = failure.reason.is_some(),
@@ -274,7 +278,12 @@ mod tests {
             reason: Some("Connection refused".to_owned()),
         };
 
+        notebook.mark_cluster_pending(Uuid::from_u128(7), "prod", a, false);
         notebook.show_connection_failure(&failure(a));
+        assert!(
+            !notebook.cluster_pending.borrow().contains_key(&a),
+            "a failed start drops its cluster registration"
+        );
         let first = notebook.failure_tab_of(a).expect("a failure tab");
         notebook.show_connection_failure(&failure(a));
         let second = notebook.failure_tab_of(a).expect("a failure tab");

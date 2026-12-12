@@ -29,6 +29,7 @@ mod extract;
 mod install;
 mod install_cloud;
 mod install_custom;
+mod install_gem;
 mod install_pip;
 mod uninstall;
 mod update;
@@ -55,6 +56,7 @@ pub use self::components::{
 pub use self::detection::{PackageManager, detect_package_manager, get_system_install_command};
 use self::download::SchemePolicy;
 pub use self::extract::find_binary_recursive;
+pub use self::install_gem::{GemEnv, check_gem_env, probe_gem_env};
 use self::install_pip::install_pip_component;
 pub use self::update::recover_interrupted_updates;
 
@@ -138,6 +140,15 @@ pub enum CliDownloadError {
     #[error("pip install failed: {0}")]
     PipInstallFailed(String),
 
+    /// `gem install` failed
+    #[error("gem install failed: {0}")]
+    GemInstallFailed(String),
+
+    /// The host lacks something the install needs (for a gem: Ruby, RubyGems
+    /// or build tools). The text says what, and how to get it.
+    #[error("{0}")]
+    MissingPrerequisite(String),
+
     /// I/O error
     #[error("I/O error: {0}")]
     IoError(#[from] std::io::Error),
@@ -176,6 +187,10 @@ pub enum InstallMethod {
     Download,
     /// Install via pip (Python package)
     Pip,
+    /// Install a Ruby gem into a private `GEM_HOME`, on a host that already
+    /// has Ruby. The gem file is `download_url`, checked against `checksum`;
+    /// the gem's name is `binary_name`. Native Linux only.
+    Gem,
     /// Custom installation script
     CustomScript,
     /// Install via system package manager (apt, dnf, pacman, zypper).
@@ -375,7 +390,7 @@ impl DownloadableComponent {
     #[must_use]
     pub fn is_available_for_current_arch(&self) -> bool {
         match self.install_method {
-            InstallMethod::Download | InstallMethod::CustomScript => {
+            InstallMethod::Download | InstallMethod::CustomScript | InstallMethod::Gem => {
                 self.download_url_for_arch().is_some()
             }
             // pip and system packages are arch-independent
@@ -387,7 +402,7 @@ impl DownloadableComponent {
     #[must_use]
     pub fn is_downloadable(&self) -> bool {
         match self.install_method {
-            InstallMethod::Download | InstallMethod::CustomScript => {
+            InstallMethod::Download | InstallMethod::CustomScript | InstallMethod::Gem => {
                 self.download_url_for_arch().is_some()
                     && !matches!(self.checksum, ChecksumPolicy::None)
             }
@@ -500,6 +515,7 @@ pub fn get_cli_path_dirs() -> Vec<PathBuf> {
         "tigervnc/usr/bin",
         "kubectl",
         "hoop",
+        "evil-winrm/bin",
     ];
 
     for subdir in &path_subdirs {
@@ -693,7 +709,7 @@ async fn install_into(
     match component.install_method {
         // The path an update takes, so a failed install leaves the CLI dir as
         // it found it.
-        InstallMethod::Download | InstallMethod::CustomScript => {
+        InstallMethod::Download | InstallMethod::CustomScript | InstallMethod::Gem => {
             update::update_managed_component(
                 component,
                 cli_dir,
@@ -754,6 +770,10 @@ pub fn get_user_friendly_error(error: &CliDownloadError) -> String {
             "Failed to extract the downloaded archive.".to_string()
         }
         CliDownloadError::PipInstallFailed(_) => "Python package installation failed.".to_string(),
+        CliDownloadError::GemInstallFailed(detail) => {
+            format!("The Ruby gem could not be installed: {detail}")
+        }
+        CliDownloadError::MissingPrerequisite(message) => message.clone(),
         CliDownloadError::IoError(_) => "File system error occurred.".to_string(),
         CliDownloadError::NotSandboxed => {
             "This feature is only available in a snap or Flatpak.".to_string()
@@ -784,6 +804,15 @@ mod tests {
 
             match component.install_method {
                 InstallMethod::Download | InstallMethod::CustomScript => {}
+                InstallMethod::Gem => {
+                    assert!(
+                        component.download_url.is_some()
+                            && matches!(component.checksum, ChecksumPolicy::Static(_))
+                            && component.pinned_version.is_some(),
+                        "Gem component {} needs a pinned gem URL and SHA256",
+                        component.id
+                    );
+                }
                 InstallMethod::Pip => {
                     assert!(
                         component.pip_package.is_some(),
@@ -959,11 +988,11 @@ mod tests {
         );
     }
 
-    /// TigerVNC (`vncviewer`) is the only component that does not work in a
-    /// sandbox, so the sandbox Components list never shows it. It has a
-    /// `Static` checksum, so native Linux x86_64 offers it as a managed
-    /// install; where managed installs are not available at all, the
-    /// installer still refuses.
+    /// TigerVNC (`vncviewer`) and evil-winrm do not work in a sandbox, so the
+    /// sandbox Components list never shows them. Both have a `Static`
+    /// checksum, so native Linux offers them as managed installs; where
+    /// managed installs are not available at all, the installer still
+    /// refuses.
     #[test]
     fn tigervnc_has_no_sandbox_install_path() {
         let hidden: Vec<&str> = DOWNLOADABLE_COMPONENTS
@@ -971,7 +1000,7 @@ mod tests {
             .filter(|c| !c.works_in_sandbox)
             .map(|c| c.id)
             .collect();
-        assert_eq!(hidden, ["vncviewer"]);
+        assert_eq!(hidden, ["vncviewer", "evil-winrm"]);
 
         if !can_install_here() {
             let component = get_component("vncviewer").expect("vncviewer entry");
@@ -1009,7 +1038,9 @@ mod tests {
                     assert!(
                         matches!(
                             component.install_method,
-                            InstallMethod::Download | InstallMethod::CustomScript
+                            InstallMethod::Download
+                                | InstallMethod::CustomScript
+                                | InstallMethod::Gem
                         ),
                         "{} is natively installable with {:?}",
                         component.id,
@@ -1048,6 +1079,7 @@ mod tests {
             ids(NativeArch::X86_64),
             [
                 "vncviewer",
+                "evil-winrm",
                 "tsh",
                 "boundary",
                 "hoop",
@@ -1059,7 +1091,14 @@ mod tests {
         // bw has no aarch64 build and vncviewer is x86_64-only.
         assert_eq!(
             ids(NativeArch::Aarch64),
-            ["tsh", "boundary", "hoop", "pass-cli", "kubectl"]
+            [
+                "evil-winrm",
+                "tsh",
+                "boundary",
+                "hoop",
+                "pass-cli",
+                "kubectl"
+            ]
         );
     }
 
@@ -1177,7 +1216,7 @@ mod tests {
     fn test_is_downloadable() {
         for component in DOWNLOADABLE_COMPONENTS {
             match component.install_method {
-                InstallMethod::Download | InstallMethod::CustomScript => {
+                InstallMethod::Download | InstallMethod::CustomScript | InstallMethod::Gem => {
                     let expected = component.download_url_for_arch().is_some()
                         && !matches!(component.checksum, ChecksumPolicy::None);
                     assert_eq!(

@@ -27,10 +27,10 @@ use ironrdp_rdpdr::pdu::efs::{
     ClientDriveQueryInformationResponse, ClientDriveQuerySecurityResponse,
     ClientDriveQueryVolumeInformationResponse, ClientDriveSetInformationResponse,
     ClientDriveSetSecurityResponse, CreateDisposition, CreateOptions, DesiredAccess,
-    DeviceCloseRequest, DeviceCloseResponse, DeviceControlRequest, DeviceControlResponse,
-    DeviceCreateRequest, DeviceCreateResponse, DeviceFlushBuffersResponse, DeviceIoResponse,
-    DeviceReadRequest, DeviceReadResponse, DeviceWriteRequest, DeviceWriteResponse,
-    FileAttributeTagInformation, FileAttributes, FileBasicInformation,
+    DeviceAnnounceHeader, DeviceCloseRequest, DeviceCloseResponse, DeviceControlRequest,
+    DeviceControlResponse, DeviceCreateRequest, DeviceCreateResponse, DeviceFlushBuffersResponse,
+    DeviceIoResponse, DeviceReadRequest, DeviceReadResponse, DeviceWriteRequest,
+    DeviceWriteResponse, FileAttributeTagInformation, FileAttributes, FileBasicInformation,
     FileBothDirectoryInformation, FileDirectoryInformation, FileFsAttributeInformation,
     FileFsFullSizeInformation, FileFsSizeInformation, FileFsVolumeInformation,
     FileFullDirectoryInformation, FileInformationClass, FileInformationClassLevel,
@@ -1805,38 +1805,6 @@ fn parse_cups_default(stdout: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Returns the name a drive announce carries for a shared folder named `name`.
-///
-/// [MS-RDPEFS] 2.2.1.3 lists `<`, `>`, `"`, `/`, `\` and `|` as invalid in a
-/// device name, and a colon anywhere but at its end, and Windows refuses a
-/// drive whose name holds one of them. Each of them becomes `_`, and so does
-/// NUL, which would end the name early. Every other character is kept,
-/// including those outside ASCII.
-///
-/// This is a copy of `DeviceAnnounceHeader::announced_drive_name` from
-/// IronRDP#2542, which `ironrdp-rdpdr` 0.9.0 does not have: 0.9.0 puts the
-/// name it is given in DeviceData unchanged, as UTF-16, which Windows 11 and
-/// Server 2022/2025 read as its first letter. The connection announces this
-/// function's result, and the upstream function returns such a result
-/// unchanged, so the name [`announced_drive_names`] checks is the name either
-/// release announces.
-///
-/// [MS-RDPEFS]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpefs/32e34332-774b-4ead-8c9d-5d64720d6bf9
-// TODO(ironrdp-rdpdr 0.9.1): call `DeviceAnnounceHeader::announced_drive_name`
-// once the pinned release exposes it, and drop this copy and the tests that
-// compare it with upstream.
-fn announced_drive_name(name: &str) -> String {
-    name.char_indices()
-        .map(|(i, c)| match c {
-            '<' | '>' | '"' | '/' | '\\' | '|' | '\0' => '_',
-            // `i` is a byte offset and a colon is one byte, so the colon ends
-            // `name` exactly when `i + 1` is its length.
-            ':' if i + 1 != name.len() => '_',
-            _ => c,
-        })
-        .collect()
-}
-
 /// The key under which two announced names are the same share on the server.
 ///
 /// Windows resolves `\\tsclient\<name>` without regard to case, and MS-RDPEFS
@@ -1854,7 +1822,8 @@ fn drive_name_key(announced: &str) -> String {
 
 /// Returns the name to announce for each of `folders`, in the same order.
 ///
-/// Each name is the folder's [`announced_drive_name`]. Two folders whose names
+/// Each name is the folder's `DeviceAnnounceHeader::announced_drive_name`,
+/// which replaces the characters Windows refuses in a drive name. Two folders whose names
 /// are the same share on the server ([`drive_name_key`]) would leave one of
 /// them unreachable, so the first keeps the name and each later one gets the
 /// first free numbered suffix: `Docs`, `Docs (2)`, `Docs (3)`. The order of
@@ -1864,7 +1833,7 @@ fn drive_name_key(announced: &str) -> String {
 pub(crate) fn announced_drive_names(folders: &[SharedFolder]) -> Vec<String> {
     let requested: Vec<String> = folders
         .iter()
-        .map(|folder| announced_drive_name(&folder.name))
+        .map(|folder| DeviceAnnounceHeader::announced_drive_name(&folder.name))
         .collect();
     // Every configured name is reserved before any suffix is picked.
     let mut taken: HashSet<String> = requested.iter().map(|name| drive_name_key(name)).collect();
@@ -1910,7 +1879,7 @@ pub(crate) fn announced_drive_names(folders: &[SharedFolder]) -> Vec<String> {
 
 #[cfg(test)]
 mod drive_name_tests {
-    use super::{SharedFolder, announced_drive_name, announced_drive_names};
+    use super::{SharedFolder, announced_drive_names};
 
     /// The names announced for folders configured with `names`, in order.
     fn announced(names: &[&str]) -> Vec<String> {
@@ -1920,30 +1889,6 @@ mod drive_name_tests {
             .map(|(idx, name)| SharedFolder::new(*name, format!("/srv/share-{idx}")))
             .collect();
         announced_drive_names(&folders)
-    }
-
-    // The first two tests are those of IronRDP#2542 for
-    // `DeviceAnnounceHeader::announced_drive_name`, which this function copies.
-    #[test]
-    fn the_announced_name_replaces_characters_a_device_name_may_not_contain() {
-        assert_eq!(
-            announced_drive_name(r#"a<b>c"d/e\f|g:h"#),
-            "a_b_c_d_e_f_g_h"
-        );
-        assert_eq!(announced_drive_name("a\0b"), "a_b");
-    }
-
-    #[test]
-    fn the_announced_name_keeps_a_trailing_colon() {
-        assert_eq!(announced_drive_name("C:"), "C:");
-    }
-
-    /// IronRDP#2383: a name outside ASCII is announced as its own characters.
-    #[test]
-    fn the_announced_name_keeps_characters_outside_ascii() {
-        assert_eq!(announced_drive_name("Загрузки"), "Загрузки");
-        assert_eq!(announced_drive_name("їжачок"), "їжачок");
-        assert_eq!(announced_drive_name("share 🦀"), "share 🦀");
     }
 
     #[test]

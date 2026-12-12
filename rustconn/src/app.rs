@@ -386,6 +386,13 @@ fn handle_command_line(
                 return glib::ExitCode::FAILURE;
             }
         };
+    open_requests(app, requests);
+    glib::ExitCode::SUCCESS
+}
+
+/// Opens `requests` in the window, or keeps them for `build_ui` when it does
+/// not exist yet.
+fn open_requests(app: &adw::Application, requests: Vec<crate::launch::LaunchRequest>) {
     if let Some(window) = launch_window() {
         window.present();
         window.open_launch_requests(requests);
@@ -393,7 +400,22 @@ fn handle_command_line(
         crate::launch::set_pending(requests);
         app.activate();
     }
-    glib::ExitCode::SUCCESS
+}
+
+/// Opens files a desktop hands over without a command line.
+///
+/// On Linux a file manager runs `rustconn %U`, which is a command line, so this
+/// handler never runs there. macOS delivers a Finder double-click, or "Open
+/// With", through GTK's `application:openFiles:`, which reaches GApplication as
+/// `open` and only when the application declares `HANDLES_OPEN`.
+fn handle_open(app: &adw::Application, files: &[gio::File], _hint: &str) {
+    let requests = crate::launch::from_files(files);
+    tracing::info!(
+        files = files.len(),
+        requests = requests.len(),
+        "Opening files handed over by the desktop"
+    );
+    open_requests(app, requests);
 }
 
 /// Whether keyboard passthrough mode is currently on (the main window's
@@ -452,7 +474,7 @@ pub fn create_application() -> adw::Application {
     // its command line to the running instance instead of only activating it.
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::HANDLES_OPEN)
         .build();
 
     // Create shared tray manager (will be initialized in build_ui)
@@ -462,6 +484,7 @@ pub fn create_application() -> adw::Application {
         build_ui(app, tray_manager.clone());
     });
     app.connect_command_line(handle_command_line);
+    app.connect_open(handle_open);
 
     // Let go of the main window once it has left the application, so
     // `LAUNCH_WINDOW` does not keep it alive past its close, and at shutdown,

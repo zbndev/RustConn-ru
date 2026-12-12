@@ -8,7 +8,7 @@ use super::install_pip::{create_pip_wrapper_script, ensure_pip_available};
 use super::{
     CliDownloadError, CliDownloadResult, DownloadCancellation, DownloadProgress,
     DownloadableComponent, InstallMethod, ProgressCallback, can_install_here, get_cli_install_dir,
-    install_custom,
+    install_custom, install_gem,
 };
 
 /// Name prefix of the staging dirs that installs and updates make inside the
@@ -63,7 +63,7 @@ pub(super) async fn update_component_impl(
             }
             update_pip_component(component, &cli_dir, progress_callback, cancel_token).await
         }
-        InstallMethod::Download | InstallMethod::CustomScript => {
+        InstallMethod::Download | InstallMethod::CustomScript | InstallMethod::Gem => {
             update_managed_component(
                 component,
                 &cli_dir,
@@ -137,6 +137,16 @@ async fn install_managed_component(
             )
             .await
         }
+        InstallMethod::Gem => {
+            install_gem::install_gem_component(
+                component,
+                cli_dir,
+                scheme,
+                progress_callback,
+                cancel_token,
+            )
+            .await
+        }
         InstallMethod::Pip | InstallMethod::SystemPackage { .. } => {
             Err(CliDownloadError::NotAvailable(format!(
                 "{} cannot be updated as a managed download",
@@ -154,7 +164,9 @@ async fn install_managed_component(
 /// proven relocatable either. Both are reinstalled in place
 /// ([`install_in_place_with`]).
 fn has_relocatable_layout(component: &DownloadableComponent) -> bool {
-    !matches!(component.id, "aws" | "gcloud")
+    // A gem home records its own absolute path in the wrapper and the
+    // RubyGems specifications.
+    component.install_method != InstallMethod::Gem && !matches!(component.id, "aws" | "gcloud")
 }
 
 /// The update flow with the installer injected, so tests can record which

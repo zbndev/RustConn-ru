@@ -5693,6 +5693,10 @@ msgstr "Təsdiqlənməmiş"
 msgid "Installed without a SHA256 hash check"
 msgstr "SHA256 heş yoxlaması olmadan quraşdırılıb"
 
+#: rustconn/src/dialogs/flatpak_components.rs:293
+msgid "The gem file is checked against a pinned SHA256 checksum. Its dependencies are downloaded from rubygems.org and are not checked."
+msgstr "Gem faylı sabitlənmiş SHA256 yoxlama cəmi ilə yoxlanılır. Onun asılılıqları rubygems.org saytından yüklənir və yoxlanılmır."
+
 #: rustconn/src/dialogs/flatpak_components.rs:308
 #: rustconn/src/dialogs/flatpak_components.rs:310
 #: rustconn/src/dialogs/flatpak_components.rs:577

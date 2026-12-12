@@ -5696,6 +5696,10 @@ msgstr "Overifierad"
 msgid "Installed without a SHA256 hash check"
 msgstr "Installerad utan SHA256-hashkontroll"
 
+#: rustconn/src/dialogs/flatpak_components.rs:293
+msgid "The gem file is checked against a pinned SHA256 checksum. Its dependencies are downloaded from rubygems.org and are not checked."
+msgstr "Gem-filen kontrolleras mot en fast SHA256-kontrollsumma. Dess beroenden hämtas från rubygems.org och kontrolleras inte."
+
 #: rustconn/src/dialogs/flatpak_components.rs:308
 #: rustconn/src/dialogs/flatpak_components.rs:310
 #: rustconn/src/dialogs/flatpak_components.rs:577

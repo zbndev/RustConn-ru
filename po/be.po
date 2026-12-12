@@ -5694,6 +5694,10 @@ msgstr "Неправераны"
 msgid "Installed without a SHA256 hash check"
 msgstr "Усталявана без праверкі хэша SHA256"
 
+#: rustconn/src/dialogs/flatpak_components.rs:293
+msgid "The gem file is checked against a pinned SHA256 checksum. Its dependencies are downloaded from rubygems.org and are not checked."
+msgstr "Файл gem правяраецца па замацаванай кантрольнай суме SHA256. Яго залежнасці спампоўваюцца з rubygems.org і не правяраюцца."
+
 #: rustconn/src/dialogs/flatpak_components.rs:308
 #: rustconn/src/dialogs/flatpak_components.rs:310
 #: rustconn/src/dialogs/flatpak_components.rs:577

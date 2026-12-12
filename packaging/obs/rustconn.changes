@@ -1,4 +1,20 @@
 -------------------------------------------------------------------
+Sat Dec 12 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.8
+
+- Version bump to 0.27.8
+- Added: .rdp and .vv files handed over by Finder open in RustConn on
+  macOS
+- Added: Components -> evil-winrm installs the Ruby gem into a private
+  gem home on native Linux (needs Ruby, a C compiler, make and the Ruby
+  and Readline development files)
+- Added: scripts can start a session inside a named cluster with start:
+  <connection> cluster=<name>
+- Dependencies: tokio 1.54.2, rustls 0.23.49, aws-lc-rs 1.20.0, IronRDP
+  crates to their next patch release, ksni 0.3.9 and other patch
+  updates; Flatpak sources and CLI downloads current; no advisories
+  reported by cargo deny
+
+-------------------------------------------------------------------
 Thu Dec 10 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.7
 - Version bump to 0.27.7
 - Added: Settings -> Terminal -> "Apps cannot capture the mouse" (off by

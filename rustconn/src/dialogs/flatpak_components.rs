@@ -20,9 +20,9 @@ use gtk4::{
 };
 use libadwaita as adw;
 use rustconn_core::cli_download::{
-    ComponentCategory, DownloadCancellation, DownloadableComponent, NativeArch, NativeOs,
-    get_available_components, get_installation_status, get_user_friendly_error, install_component,
-    uninstall_component, update_component,
+    ComponentCategory, DownloadCancellation, DownloadableComponent, InstallMethod, NativeArch,
+    NativeOs, get_available_components, get_installation_status, get_user_friendly_error,
+    install_component, uninstall_component, update_component,
 };
 use rustconn_core::{ChecksumPolicy, can_install_here, is_sandboxed};
 
@@ -287,10 +287,15 @@ impl FlatpakComponentsDialog {
 
         // Installed without a hash check: say so, in words and not only in colour.
         if rustconn_core::protocol::is_unverified(component) {
+            let tooltip = if component.install_method == InstallMethod::Gem {
+                i18n(GEM_CHECKSUM_TEXT)
+            } else {
+                i18n("Installed without a SHA256 hash check")
+            };
             let badge = Label::builder()
                 .label(i18n("Unverified"))
                 .css_classes(["warning", "caption"])
-                .tooltip_text(i18n("Installed without a SHA256 hash check"))
+                .tooltip_text(tooltip)
                 .build();
             row.add_suffix(&badge);
         }
@@ -675,6 +680,9 @@ fn native_consent_text(
             component.size_hint.to_string()
         },
         checksum: match component.checksum {
+            ChecksumPolicy::Static(_) if component.install_method == InstallMethod::Gem => {
+                GEM_CHECKSUM_TEXT
+            }
             ChecksumPolicy::Static(_) => "Verified against a pinned SHA256 checksum.",
             ChecksumPolicy::Published => {
                 "Checksum fetched from the vendor at install time; this catches corruption, not a compromised vendor."
@@ -686,9 +694,15 @@ fn native_consent_text(
     }
 }
 
+/// What the checksum covers for a gem install.
+const GEM_CHECKSUM_TEXT: &str = "The gem file is checked against a pinned SHA256 checksum. Its dependencies are downloaded from rubygems.org and are not checked.";
+
 /// Never called: the checksum sentences are chosen at runtime, so make them
 /// visible to `xgettext`.
 fn _consent_markers() {
+    i18n(
+        "The gem file is checked against a pinned SHA256 checksum. Its dependencies are downloaded from rubygems.org and are not checked.",
+    );
     i18n("Verified against a pinned SHA256 checksum.");
     i18n(
         "Checksum fetched from the vendor at install time; this catches corruption, not a compromised vendor.",
@@ -720,6 +734,14 @@ mod tests {
         );
         assert_eq!(text.version, "1.16.2");
         assert!(text.checksum.contains("pinned"));
+        let gem = rustconn_core::cli_download::get_component("evil-winrm").expect("evil-winrm");
+        let text = native_consent_text(
+            gem,
+            gem.native_build_for(NativeOs::Linux, NativeArch::X86_64),
+        );
+        assert_eq!(text.version, "4.1");
+        assert!(text.url.ends_with("evil-winrm-4.1.gem"));
+        assert!(text.checksum.contains("dependencies"));
         // No aarch64 build: the URL is unknown rather than invented.
         assert_eq!(
             native_consent_text(

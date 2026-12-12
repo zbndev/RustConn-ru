@@ -15,7 +15,8 @@ use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use gtk4::glib;
+use gtk4::gio::prelude::FileExt;
+use gtk4::{gio, glib};
 use rustconn_core::connection_link::{self, ConnectionLink, LinkError};
 
 /// One thing a launch asks RustConn to open.
@@ -106,6 +107,18 @@ pub fn parse(args: &[OsString], cwd: Option<&Path>) -> Result<Invocation, ArgsEr
     Ok(Invocation::Open(requests))
 }
 
+/// The requests for files a desktop hands over without a command line: a
+/// Finder double-click on macOS reaches GApplication's `open` signal this way.
+///
+/// Each file goes through the same classification as a command-line argument,
+/// by its URI, so an `.rdp` or `.vv` file opens and anything else is ignored.
+pub fn from_files(files: &[gio::File]) -> Vec<LaunchRequest> {
+    files
+        .iter()
+        .filter_map(|file| classify(OsStr::new(file.uri().as_str()), None))
+        .collect()
+}
+
 /// Refuses the first file argument that does not exist.
 ///
 /// Only the launching process asks, so the error reaches the terminal it was
@@ -194,7 +207,7 @@ pub fn pending_opens_session() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArgsError, Invocation, LaunchRequest, check_files, parse};
+    use super::{ArgsError, Invocation, LaunchRequest, check_files, from_files, parse};
     use rustconn_core::connection_link::LinkError;
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -376,6 +389,33 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!("Virt-viewer file not found: {}", missing_vv.display())
+        );
+    }
+
+    /// A Finder double-click arrives as files, not arguments; the same two
+    /// extensions open, whatever their case, and anything else is ignored.
+    #[test]
+    fn files_from_the_desktop_open_by_extension() {
+        use gtk4::gio::File;
+        let files = [
+            File::for_path("/srv/a.rdp"),
+            File::for_path("/srv/B.VV"),
+            File::for_path("/srv/notes.txt"),
+            File::for_uri("telnet://switch:2323"),
+        ];
+        let requests = from_files(&files);
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert_eq!(
+            requests[0],
+            LaunchRequest::RdpFile(PathBuf::from("/srv/a.rdp"))
+        );
+        assert_eq!(
+            requests[1],
+            LaunchRequest::VvFile(PathBuf::from("/srv/B.VV"))
+        );
+        assert!(
+            matches!(requests[2], LaunchRequest::Link(_)),
+            "{requests:?}"
         );
     }
 }
