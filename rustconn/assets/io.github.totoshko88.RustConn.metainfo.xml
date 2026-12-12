@@ -118,6 +118,18 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.27.8" date="2026-12-12">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.8</url>
+      <description>
+        <p>Version 0.27.8 - evil-winrm from the Components dialog, cluster sessions in scripts, and Finder file opening on macOS:</p>
+        <ul>
+          <li>Components can install evil-winrm into a private gem home on native Linux (Ruby and build tools required).</li>
+          <li>Scripts can start a session inside a named cluster with start: connection cluster=name.</li>
+          <li>On macOS, .rdp and .vv files opened from Finder start in RustConn.</li>
+          <li>Dependency updates: tokio, rustls, aws-lc-rs and the IronRDP crates.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.27.7" date="2026-12-10">
       <url>https://github.com/totoshko88/RustConn/releases/tag/v0.27.7</url>
       <description>

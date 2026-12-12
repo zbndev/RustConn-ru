@@ -236,13 +236,20 @@ impl ScriptHost for GuiHost {
         // opened from the Clusters dialog does. The connection need not be one
         // of the cluster's members; the script names it explicitly.
         if let Some(cluster) = cluster {
-            let Some((cluster_id, cluster_name)) = resolve_cluster(&state, cluster) else {
-                let message = format!("Unknown cluster: {cluster}");
-                glib::idle_add_local_once(move || {
-                    engine.borrow_mut().finish(Some(message));
-                    resume();
-                });
-                return;
+            let (cluster_id, cluster_name) = match resolve_cluster(&state, cluster) {
+                ClusterLookup::Found(id, name) => (id, name),
+                lookup => {
+                    let message = if matches!(lookup, ClusterLookup::Busy) {
+                        format!("Could not read the cluster list for {cluster}, try again")
+                    } else {
+                        format!("Unknown cluster: {cluster}")
+                    };
+                    glib::idle_add_local_once(move || {
+                        engine.borrow_mut().finish(Some(message));
+                        resume();
+                    });
+                    return;
+                }
             };
             notebook.mark_cluster_pending(cluster_id, &cluster_name, connection_id, false);
         }
@@ -756,19 +763,31 @@ fn resolve_connection_id(state: &SharedAppState, selector: &str) -> Option<Uuid>
         .map(|c| c.id)
 }
 
+/// The outcome of looking a cluster up by name or UUID.
+enum ClusterLookup {
+    Found(Uuid, String),
+    Unknown,
+    /// The state was borrowed elsewhere; the cluster may well exist.
+    Busy,
+}
+
 /// Resolves a cluster name or UUID to its id and name.
-fn resolve_cluster(state: &SharedAppState, selector: &str) -> Option<(Uuid, String)> {
-    let state_ref = state.try_borrow().ok()?;
+fn resolve_cluster(state: &SharedAppState, selector: &str) -> ClusterLookup {
+    let Ok(state_ref) = state.try_borrow() else {
+        return ClusterLookup::Busy;
+    };
     if let Ok(id) = Uuid::parse_str(selector)
         && let Some(cluster) = state_ref.get_cluster(id)
     {
-        return Some((cluster.id, cluster.name.clone()));
+        return ClusterLookup::Found(cluster.id, cluster.name.clone());
     }
     state_ref
         .get_all_clusters()
         .into_iter()
         .find(|c| c.name == selector)
-        .map(|c| (c.id, c.name.clone()))
+        .map_or(ClusterLookup::Unknown, |c| {
+            ClusterLookup::Found(c.id, c.name.clone())
+        })
 }
 
 /// Resolves a session name or UUID to a session id.

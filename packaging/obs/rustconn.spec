@@ -6,7 +6,7 @@
 #
 
 Name:           rustconn
-Version:        0.27.7
+Version:        0.27.8
 Release:        0
 # rpmlint caps Summary at 79 characters (summary-too-long, badness 200); the
 # protocol list belongs in %%description, which has room for all of it. Kept in
@@ -395,6 +395,12 @@ done
 %{_datadir}/icons/hicolor/*/apps/io.github.totoshko88.RustConn.*
 
 %changelog
+* Sat Dec 12 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.8-0
+- Version bump to 0.27.8
+- Added: .rdp and .vv files handed over by Finder open in RustConn on macOS
+- Added: Components -> evil-winrm installs the Ruby gem into a private gem home on native Linux (needs Ruby, a C compiler, make and the Ruby and Readline development files)
+- Added: scripts can start a session inside a named cluster with start: <connection> cluster=<name>
+- Dependencies: tokio 1.54.2, rustls 0.23.49, aws-lc-rs 1.20.0, IronRDP crates to their next patch release, ksni 0.3.9 and other patch updates; Flatpak sources and CLI downloads current; no advisories reported by cargo deny
 * Thu Dec 10 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.7-0
 - Version bump to 0.27.7
 - Added: Settings -> Terminal -> "Apps cannot capture the mouse" (off by default): RustConn strips the mouse-capture requests from a program's output, so drag selects, right-click opens the menu and the wheel scrolls even while tmux or an SSH agent harness asks for the mouse; a plain click then opens a link (PR #524, @asgitcode-tech)

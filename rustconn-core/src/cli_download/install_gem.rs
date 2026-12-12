@@ -47,9 +47,10 @@ pub struct GemEnv {
 
 /// Where to get Ruby and the build tools, per distribution family.
 const INSTALL_HINT: &str = "Install Ruby with its development files and build tools, \
-    then try again. Debian and Ubuntu: sudo apt install ruby-full build-essential. \
-    Fedora: sudo dnf install ruby ruby-devel gcc make redhat-rpm-config. \
-    Arch: sudo pacman -S ruby base-devel. openSUSE: sudo zypper install ruby-devel gcc make.";
+    then try again. Debian and Ubuntu: sudo apt install ruby-full build-essential libreadline-dev. \
+    Fedora: sudo dnf install ruby ruby-devel gcc make redhat-rpm-config readline-devel. \
+    Arch: sudo pacman -S ruby base-devel. \
+    openSUSE: sudo zypper install ruby-devel gcc make readline-devel.";
 
 /// Judges a probed host: `Ok` when the gem can be installed, otherwise one
 /// message that says what is missing and how to get it.
@@ -98,6 +99,9 @@ fn parse_ruby_version(version: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
+/// How long a `ruby -e` probe or the post-install `-h` run may take.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Probes the host for what [`check_gem_env`] judges.
 pub async fn probe_gem_env() -> GemEnv {
     let path = super::get_extended_path();
@@ -141,13 +145,18 @@ fn find_on(path: &str, name: &str) -> Option<PathBuf> {
 
 /// Runs `ruby -e <script>` and returns its trimmed output on success.
 async fn run_ruby(ruby: &Path, path: &str, script: &str) -> Option<String> {
-    let output = tokio::process::Command::new(ruby)
-        .args(["-e", script])
-        .env("PATH", path)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .ok()?;
+    let output = tokio::time::timeout(
+        PROBE_TIMEOUT,
+        tokio::process::Command::new(ruby)
+            .args(["-e", script])
+            .env("PATH", path)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
     output
         .status
         .success()
@@ -264,7 +273,7 @@ async fn install_verified_gem(
         tokio::fs::set_permissions(&wrapper, perms).await?;
     }
 
-    verify_wrapper(&wrapper).await?;
+    verify_wrapper(&wrapper, cancel_token).await?;
     report(progress_callback, 100, "Done");
     Ok(wrapper)
 }
@@ -289,9 +298,13 @@ async fn run_gem_install(
         .arg(gems)
         .arg("--bindir")
         .arg(gembin)
+        .args(["--clear-sources", "--source", "https://rubygems.org"])
         .env("PATH", super::get_extended_path())
         .env("GEM_HOME", gems)
         .env("GEM_PATH", gems)
+        .env_remove("RUBYOPT")
+        .env_remove("RUBYLIB")
+        .env_remove("GEM_SOURCE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -370,13 +383,29 @@ fn sh_quote(path: &Path) -> String {
 
 /// Runs the wrapper once so a broken install fails now, not at the first
 /// connection. The client accepts `-h`.
-async fn verify_wrapper(wrapper: &Path) -> CliDownloadResult<()> {
-    let output = tokio::process::Command::new(wrapper)
+async fn verify_wrapper(
+    wrapper: &Path,
+    cancel_token: &DownloadCancellation,
+) -> CliDownloadResult<()> {
+    let run = tokio::process::Command::new(wrapper)
         .arg("-h")
         .env("PATH", super::get_extended_path())
+        .env_remove("RUBYOPT")
+        .env_remove("RUBYLIB")
         .stdin(Stdio::null())
-        .output()
-        .await?;
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::select! {
+        result = tokio::time::timeout(PROBE_TIMEOUT, run) => match result {
+            Ok(output) => output?,
+            Err(_) => {
+                return Err(CliDownloadError::GemInstallFailed(
+                    "the installed client did not answer within 30 seconds".to_string(),
+                ));
+            }
+        },
+        () = wait_cancelled(cancel_token) => return Err(CliDownloadError::Cancelled),
+    };
     if output.status.success() {
         return Ok(());
     }
@@ -387,6 +416,12 @@ async fn verify_wrapper(wrapper: &Path) -> CliDownloadResult<()> {
     )))
 }
 
+/// Resolves once `token` is cancelled.
+async fn wait_cancelled(token: &DownloadCancellation) {
+    while !token.is_cancelled() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
 fn check_cancel(token: &DownloadCancellation) -> CliDownloadResult<()> {
     if token.is_cancelled() {
         Err(CliDownloadError::Cancelled)
