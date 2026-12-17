@@ -1,6 +1,6 @@
 # RustConnRu User Guide
 
-**Version 0.27.8** | GTK4/libadwaita Connection Manager for Linux and macOS
+**Version 0.28.0** | GTK4/libadwaita Connection Manager for Linux and macOS
 
 RustConn is a modern connection manager designed for Linux with Wayland-first approach, and it also runs on macOS. It supports SSH, RDP, VNC, SPICE, MOSH, SFTP, Telnet, WinRM, Serial, Kubernetes, Web protocols and Zero Trust integrations through a native GTK4/libadwaita interface.
 
@@ -782,6 +782,8 @@ Temporary connection without saving:
 
 ### Connection Actions
 
+The right-click menu shows each item's shortcut at the right. The sidebar keys below work while the sidebar has focus, so Delete or Ctrl+E typed in a terminal goes to the remote program.
+
 | Action | Method |
 |--------|--------|
 | Connect | Double-click, Enter, or right-click → Connect (a double-click focuses an already-running session; Shift/Ctrl+double-click, or Settings → Interface → Connections → "Open a new session on every double-click", starts another one) |
@@ -792,7 +794,7 @@ Temporary connection without saving:
 | Duplicate as a numbered range | Right-click → Duplicate as Range… — `host[02-10]` creates `host02` … `host10`, and `host[2-10]` creates `host2` … `host10`. *Host Pattern* fills in by itself when the host contains the connection's name; otherwise enter one such as `10.0.0.[2-10]`. Up to 256 at a time; names that already exist are skipped |
 | Copy/Paste | Ctrl+C / Ctrl+V (sidebar focus) or Menu → Copy/Paste Connection |
 | Delete | Delete key or right-click → Delete (moves to Trash) |
-| Move to Group | Drag-drop or right-click → Move to Group |
+| Move to Group | Drag-drop, Ctrl+M or right-click → Move to Group |
 | Open New Session | Right-click → Open New Session (a second session of a connection that already runs) |
 | Disconnect | Right-click a connected row → Disconnect |
 | Set Up Key Authentication | Right-click an SSH row → Set Up Key Authentication… |
@@ -1385,7 +1387,7 @@ This uses the RDP clipboard channel (`CF_HDROP` / `FILEDESCRIPTORW` format) and 
 
 The setting is shown for both client modes, not only External, because an embedded session hands over to the external client whenever the built-in IronRDP client cannot serve the server — a legacy security layer, RemoteApp, remote audio playback, or a failed connection. In that case this is the only setting that decides how large the window opens.
 
-One such server is GNOME Remote Desktop's **Remote Login** mode (GNOME 46+): it is known to rely on a redirect to a second, per-session server with one-time credentials, which the embedded IronRDP client does not yet support, so the connection stalls for about a minute before handing over to the external FreeRDP client. To skip the wait, set **Client mode** to **External** for that connection.
+GNOME Remote Desktop's **Remote Login** mode (GNOME 46+) works in the embedded client. The server accepts the connection on port 3389 and then redirects it twice, first to the login screen and, once you have logged in, to your own session, each time with one-time credentials presented through RDSTLS. The embedded client follows both redirections in the same tab; each shows as a brief reconnect. The one-time password is only sent to a server that presents the certificate the redirecting server reported, even when certificate checking is off.
 
 Before 0.20.9 there was no such setting. A separate window was sized from a fixed resolution that the editor collected in a hidden row and defaulted to 1920×1080, so on a 4K display the client opened at roughly a quarter of the screen. **A connection that genuinely needs a fixed resolution has to select *Custom resolution* once** — a stored 1920×1080 cannot be told apart from that old default, so it is not assumed.
 
@@ -1822,7 +1824,7 @@ RemoteApp settings are automatically imported from `.rdp` files containing `remo
 
 #### Hide Local Cursor
 
-Embedded RDP, VNC, and SPICE viewers support hiding the local OS cursor to eliminate the "double cursor" effect (local + remote cursor visible simultaneously). Toggle "Show Local Cursor" in the connection dialog's Features section. Enabled by default for backward compatibility.
+The embedded RDP and VNC viewers support hiding the local OS cursor to eliminate the "double cursor" effect (local + remote cursor visible simultaneously). Toggle "Show Local Cursor" in the connection dialog's Features section. Enabled by default for backward compatibility. The SPICE page shows the same switch, but SPICE opens in the external `remote-viewer`, which ignores it.
 
 #### External FreeRDP Keyboard Shortcuts (Right Shift hotkeys)
 
@@ -1920,14 +1922,14 @@ SPICE connections support TLS encryption, CA certificate validation, USB redirec
 
 **Requirements:** `remote-viewer`, from the `virt-viewer` package (`sudo apt install virt-viewer`, `sudo dnf install virt-viewer`, `sudo pacman -S --needed virt-viewer`, `sudo zypper install virt-viewer`). Without it, connecting shows the [install dialog](#missing-client-programs). The Flatpak runs the viewer installed on the host, so install it there. The Snap cannot start a SPICE viewer (see [SNAP.md](SNAP.md)). On macOS there is no Homebrew package; [MACOS_BUILD.md](MACOS_BUILD.md) describes how to build `remote-viewer`.
 
-> **Note — clipboard sharing and image compression.** These two settings are
-> stored on the connection, but `remote-viewer` (Spice-GTK) exposes no
-> command-line option for either: image compression is negotiated with the SPICE
-> server, and clipboard copy-paste is controlled host-side (in the libvirt domain
-> XML, `<clipboard copypaste='no'/>`) or by the guest agent. So with the external
-> viewer these fields have no client-side effect — set clipboard policy on the
-> host. They remain in the connection for the embedded client and for viewers
-> that may expose the controls in future.
+> **Note — clipboard sharing, image compression and Show Local Cursor.** These
+> settings are stored on the connection, but `remote-viewer` (Spice-GTK) exposes
+> no command-line option for any of them: image compression is negotiated with
+> the SPICE server, and clipboard copy-paste is controlled host-side (in the
+> libvirt domain XML, `<clipboard copypaste='no'/>`) or by the guest agent. So
+> with the external viewer these fields have no client-side effect — set
+> clipboard policy on the host. The values stay in the connection, so they
+> survive a save and an export.
 
 **Password (fixed in 0.21.2):**
 
@@ -2664,6 +2666,11 @@ header.
 - **Retention (days)** deletes `*.log` files older than the limit, and only
   inside the log directory RustConn manages. A log written to a path of your own
   is never deleted automatically.
+- **Max Files** keeps the newest N log files of the connection and deletes the
+  older ones when a session starts logging. It counts only files named
+  `<connection name>_<YYYY-MM-DD>...log` in the log directory RustConn manages,
+  so another connection's logs and logs at a path of your own are never
+  touched. `0` keeps every file, which is the default.
 - Lines that look like a credential prompt or a secret (passwords, API keys,
   tokens, private keys, AWS keys, JWTs) are replaced with `[REDACTED]` before
   anything reaches the file.
@@ -3030,6 +3037,7 @@ Right-click inside a terminal tab → **Record Script…**, type the commands yo
 | `expect <regex> [<sec>]` | Wait until new output matches a regex (or times out) |
 | `capture <regex> <var> [<sec>]` | Like `expect`, but store capture group 1 in a variable |
 | `readline <var> [<sec>]` | Store the next line of output in a variable |
+| `pager <regex>` | Answer the device's pager prompt (for example `--More--`) while an `expect`, `capture` or `readline` waits: matching output is removed from the buffer and a space is sent. Stays in effect for the rest of the script |
 | `getprompt <var>` | Guess the current prompt (send Enter, diff last line) and store it |
 | `caption <var>` | Rename the running session's tab from a script variable (open tab only) |
 | `oui <mac-var> <vendor-var>` | Look up a MAC vendor in the built-in offline OUI table (full IEEE MA-L listing; source: IEEE Registration Authority) |
@@ -3557,15 +3565,20 @@ Set custom emoji or GTK icon names on connections and groups to visually disting
 |------|---------|----------------|
 | Emoji / Unicode | `🇺🇦`, `🏢`, `🔒`, `🐳`, `👨‍💻`, `1️⃣` | Displayed as text next to the name |
 | GTK icon name | `starred-symbolic`, `network-server-symbolic` | Rendered as a symbolic icon |
+| Font Awesome | `fa-brands-ubuntu-symbolic`, `fa-brands-aws-symbolic` | Rendered as a symbolic icon, bundled with RustConn |
 
 Multi-codepoint emoji work as well — ZWJ sequences (`👨‍💻`, `❤️‍🔥`), regional-indicator flags, subdivision tag flags, and keycaps (`1️⃣`).
 
 **Set a Custom Icon:**
 1. Edit a connection or group
-2. Enter an emoji or GTK icon name in the **Icon** field
+2. Press the button at the end of the **Icon** field and pick an entry, or type an emoji or GTK icon name into the field yourself
 3. Save
 
+The picker has three pages. **Icons** lists icon names for servers, devices, networks, storage and security, showing only the ones the active theme can draw; **Emoji** lists emoji suited to labelling machines and groups, from operating-system mascots to coloured dots; **Font Awesome** lists the brands set of Font Awesome Free, the logos of operating systems, clouds and vendors (`ubuntu`, `debian`, `windows`, `aws`, `docker`) that no icon theme has. These icons ship inside RustConn, so they draw the same under any theme and in Flatpak; their names are `fa-brands-<name>-symbolic`, and like other symbolic icons they take the theme's text colour. Type in the search field to filter the visible page by name or keyword (`wifi`, `linux`, `database`), and press Enter to take the first match. **More…** opens GTK's full emoji chooser, and **Clear** empties the field. The same button sits beside the **Icon** field of templates, Smart Folders, the connection wizard and Batch Edit, and previews the current value.
+
 Leave the field empty to use the default icon (folder for groups, protocol-based for connections).
+
+Font Awesome Free is by Fonticons, Inc.; its icons are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see `rustconn/assets/fontawesome/LICENSE.txt`).
 
 > **Note:** If the active icon theme does not carry the GTK icon name you entered, RustConn falls back to the default icon (folder or protocol) instead of drawing empty space. Under Flatpak this is the usual case for exotic names: the GNOME runtime ships only the Adwaita theme, so a name you found in a host icon browser may not exist inside the sandbox. See the [Adwaita named icons list](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/named-icons.html) for names that always resolve.
 
@@ -3663,7 +3676,7 @@ pg_dump -h ${host} -U ${user} -d ${database} > /tmp/${database}_backup.sql
 **Manage Snippets:** Menu → Tools → **Snippets** (or `rustconn-cli snippet list`). The list is ordered by name, A to Z, ignoring case. The drop-down next to the search field changes the order to **Date created** or **Date modified**, newest first; snippets with the same date fall back to name order. The search text and the chosen order are kept when you add, edit or delete a snippet. The choice lasts while the window is open and starts on **Name** next time. The terminal's right-click menu, the picker and `rustconn-cli snippet list` use the name order.
 **Execute Snippet:** running a snippet is always started from the thing you want it to run *on*, never from the app menu. The menu belongs to the main window, so an entry there would fire against whatever session happened to be current — not necessarily the one you are looking at, and not a detached session window at all. Pick whichever of these matches what you have in front of you:
 
-1. **Right-click inside the terminal** — up to five snippets appear inline for one-click use; beyond that the list becomes **Execute Snippet…**, which opens the picker
+1. **Right-click inside the terminal** — up to five snippets appear inline for one-click use, and **Execute Snippet…** (with its key, **Ctrl+Alt+E** by default) always follows them and opens the picker; with more than five snippets only **Execute Snippet…** is listed. **Ctrl+Alt+E** works from the keyboard too and sends to the terminal that has focus
 2. **Right-click a connection in the sidebar** → **Execute Snippet...** — connects first if needed, then opens the picker
 3. **Menu → Tools → Snippets** → the ▶ button on a snippet's row
 4. **Command Palette** (**Ctrl+P**) with the `!` prefix — type `!` to list snippets and run the one you pick. Because the palette belongs to the main window, it cannot be sure which terminal has your focus (a detached window or a split pane may), so a palette-launched snippet **always asks for confirmation first**, naming the snippet and that it goes to the focused terminal.
@@ -3851,7 +3864,7 @@ Four tools for working with a live session or a remote host without giving anyon
 
 *Internet mode.* **Internet — WebTransport in a browser** first asks whether it may contact public STUN servers (Google, `stun.l.google.com`, and Cloudflare, `stun.cloudflare.com`) for the address and port the internet sees. Those companies see this computer's IP address; no terminal data goes to them. Nothing is sent before you choose: **Look Up Public Address** contacts them, **Local Network Only** shares without any lookup (the link then reaches only the local network), and Cancel starts nothing. RustConn then serves a small HTTPS page over TCP-TLS and carries the terminal over WebTransport (HTTP/3 on QUIC/UDP). The dialog lists the discovered endpoints and builds an `https://…` link for the selected one; the token and the certificate pin live in the URL fragment. Open the link in a current browser (Chrome or Edge 100+, Firefox 125+, Safari 26.4+). *Trust model for a browser:* the page itself loads over TCP-TLS with the share's self-signed certificate, so the browser shows a certificate warning, and nothing can be checked until you accept it (trust on first use). After that, the WebTransport connection is pinned to the certificate by the SHA-256 in the link. Someone who sits between you and the sharer on that first load can serve a forged page. Its script can read the token and the pin from the link, join the real share as a viewer, and show you fake output. Before you accept, compare the certificate fingerprint the browser shows with the `fp=` value of the link, and send the link only over a channel you trust. The warning goes away only with a certificate from a public authority, which this share does not obtain. *Trust model for another RustConn:* **Join Shared Session…** never loads the page; it checks the pin from the link and sends the token only to a peer that holds that certificate. The link is then the one secret to protect. Another RustConn can open the same link instead: command palette → **Join Shared Session…**, paste it, and a read-only terminal window opens. That native viewer talks WebTransport directly and needs only the UDP port, not the page or its TCP port. Only output produced while connected is shown; there is no scrollback beyond the viewer window, input or upload. Closing the tab or window ends the view. Internet mode uses IPv4 and the public IPv4 STUN servers. Reachability depends on the router: an endpoint-independent (full-cone) UDP mapping or a forwarded UDP port works, and the browser page's TCP port must be reachable too. A restricted or symmetric NAT, CGNAT, and a local firewall that drops inbound traffic need a relay or firewall rules, which this mode does not configure. If the viewer times out, forward the TCP and UDP ports shown in the dialog on the router and allow them locally. The share has the same limits as the relay: 64 open connections, 8 live viewers, 10 seconds for the TLS handshake and request, 15 seconds per write, and a viewer that falls behind gets a terminal reset and a short notice. While the tab is shared its title starts with **◉**, its right-click menu offers **Stop Sharing**, and closing the tab stops the share.
 
-**TFTP Server.** Command palette → **Start TFTP Server** → choose a folder, then the **Port** (6969, unprivileged, or 69, the standard) and the **Access** interface (loopback or one local IPv4/IPv6 address). The dialog reports the resulting address and offers **Copy Address** and **Stop Server**. Port 69 is privileged on Linux, macOS and FreeBSD: a normal user gets an explanatory error instead of a server, so run RustConn with the needed rights, grant `CAP_NET_BIND_SERVICE` on Linux, or keep 6969. It answers TFTP RRQ only, in octet mode, with `blksize`/`tsize` OACK and retransmission. Names resolve inside the chosen folder: a leading `/` means the folder itself (RouterOS requests `/file`), while `..`, NUL bytes and symlinks escaping the folder are refused. The chosen interface is the one a device must reach; with **This computer only** the server binds loopback. One server runs at a time and serves up to eight transfers at once; files over 32 MiB are refused. Choosing your home folder or a folder with `.ssh` in it shows a warning first, because the server gives any device that can reach it read access to everything inside. From a local terminal: `curl -sS tftp://127.0.0.1:<port>/<file> -o copy` (curl must be built with TFTP).
+**TFTP Server.** Command palette → **Start TFTP Server** → choose a folder, then the **Port** (6969, unprivileged, or 69, the standard) and the **Access** interface (loopback or one local IPv4/IPv6 address). The dialog reports the resulting address and offers **Copy Address** and **Stop Server**. Port 69 is privileged on Linux, macOS and FreeBSD. On Linux and macOS, when the bind is refused for lack of rights, the error is replaced by a **Start with Administrator Rights** offer: RustConn asks the system to authenticate the administrator once (`pkexec` on Linux, the standard prompt on macOS), and a small helper — the hidden `rustconn-cli tftp-bind` subcommand — opens **only the UDP port** and hands it back, so the TFTP server keeps running with your own permissions and root never reads the shared folder. Cancel, a dismissed prompt, a Snap or Flatpak build and platforms without a prompt keep the old message: run RustConn with the needed rights, grant `CAP_NET_BIND_SERVICE` on Linux, or keep 6969. It answers TFTP RRQ only, in octet mode, with `blksize`/`tsize` OACK and retransmission. Names resolve inside the chosen folder: a leading `/` means the folder itself (RouterOS requests `/file`), while `..`, NUL bytes and symlinks escaping the folder are refused. The chosen interface is the one a device must reach; with **This computer only** the server binds loopback. One server runs at a time and serves up to eight transfers at once; files over 32 MiB are refused. Choosing your home folder or a folder with `.ssh` in it shows a warning first, because the server gives any device that can reach it read access to everything inside. From a local terminal: `curl -sS tftp://127.0.0.1:<port>/<file> -o copy` (curl must be built with TFTP).
 
 **Edit Remote File.** Select an SSH terminal tab → command palette → **Edit Remote File** → enter an absolute remote path → **Edit**. RustConn downloads the file into a temporary copy over `sftp` and opens it in your default text editor. Save it there, then press **Upload** in the RustConn dialog; **Cancel** discards the copy. Download and upload run in the background, so the window stays usable, and each transfer stops after 120 seconds.
 
@@ -4472,7 +4485,7 @@ Configure which session opens automatically when RustConn starts.
 2. Select: **Do Nothing**, **Local Shell**, or **\<Connection Name\> (Protocol)**
 3. **Show Welcome tab** decides whether the Welcome tab appears when nothing opens at startup
 
-**CLI Override:** `rustconn --shell` or `rustconn --connect "Production Server"` (overrides persisted setting for a single launch).
+**CLI Override:** `rustconn --shell` or `rustconn --connect "Production Server"` (overrides persisted setting for a single launch). `rustconn --quick-connect` opens the Quick Connect dialog, and `rustconn --minimized` starts with the window minimised, for an autostart entry. `rustconn --config-dir <DIR>` runs a separate instance on its own configuration directory; credential stores, the machine key, recordings and the system keyring are not part of it and stay shared with the default instance.
 
 **Use RustConn as Default Terminal:** Create a `.desktop` file with `Exec=rustconn --shell` and set it as the default terminal in your desktop environment settings.
 
@@ -5549,6 +5562,7 @@ Note: Sidebar-scoped shortcuts (F2, Delete, Ctrl+E, Ctrl+D, Ctrl+C, Ctrl+V, Left
 | Ctrl+Shift+C | Copy |
 | Ctrl+Alt+C | Copy Address (the active tab's connection) |
 | Ctrl+Shift+V | Paste |
+| Ctrl+Alt+E | Execute Snippet (opens the snippet picker for the focused terminal) |
 | Ctrl+Shift+F | Terminal Search |
 | Ctrl+W / Ctrl+Shift+W | Close Tab. While a terminal has focus, Ctrl+W goes to the shell and only Ctrl+Shift+W closes the tab. With no tab open, Ctrl+W closes the window; with a dialog open, it closes the dialog |
 | Ctrl+Tab / Ctrl+PageDown | Next Tab |

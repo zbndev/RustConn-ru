@@ -62,6 +62,12 @@ pub fn configure_terminal_with_settings(terminal: &Terminal, settings: &Terminal
     // the output stream, which has no `TerminalSettings` of its own.
     super::osc52::set_enabled(settings.allow_osc52_clipboard);
 
+    // Wheel → PageUp/PageDown on full-screen programs (Windows ConPTY
+    // agents, less, pagers). A global like the flags above: the handler
+    // re-checks it per event, so a Preferences change applies to sessions
+    // that are already open.
+    super::wheel_paging::set_enabled(settings.wheel_pages_on_alt_screen);
+
     // Stripping application mouse capture from the output stream. A global
     // like the OSC 52 flag above: the filter that reads it runs on the output
     // stream with no `TerminalSettings` at hand, and a Preferences change
@@ -87,6 +93,11 @@ pub fn configure_terminal_with_settings(terminal: &Terminal, settings: &Terminal
     // Keyboard shortcuts (Copy/Paste + font zoom)
     setup_keyboard_shortcuts(terminal);
     setup_font_zoom(terminal);
+
+    // Wheel → PageUp/PageDown on full-screen programs. Attached per
+    // configure call like the font zoom controller above; the handler
+    // re-checks the setting per event.
+    super::wheel_paging::setup_wheel_paging(terminal);
 
     // macOS: Option key composed text handler (when option_is_meta is false)
     #[cfg(target_os = "macos")]
@@ -200,7 +211,45 @@ fn setup_copy_on_select(terminal: &Terminal) {
     });
 }
 
-/// Sets up keyboard shortcuts for copy/paste.
+/// A clipboard shortcut the terminal handles itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardShortcut {
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Which clipboard shortcut, if any, `key` (already Latin, lowercase) with
+/// `state` is.
+///
+/// Everywhere: `Ctrl+Shift+C` / `Ctrl+Shift+V`, the terminal convention that
+/// leaves `Ctrl+C` and `Ctrl+V` to the remote program. On macOS also the
+/// platform's own `⌘C`, `⌘V` and `⌘A`: GDK reports the Command key as
+/// `META_MASK`, and Command never reaches a remote program anyway, so those
+/// keys did nothing at all in a session.
+fn clipboard_shortcut(key: char, state: gdk::ModifierType) -> Option<ClipboardShortcut> {
+    let ctrl_shift = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+    if state.contains(ctrl_shift) {
+        return match key {
+            'c' => Some(ClipboardShortcut::Copy),
+            'v' => Some(ClipboardShortcut::Paste),
+            _ => None,
+        };
+    }
+    let command = state.contains(gdk::ModifierType::META_MASK)
+        && !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK);
+    if cfg!(target_os = "macos") && command {
+        return match key {
+            'c' => Some(ClipboardShortcut::Copy),
+            'v' => Some(ClipboardShortcut::Paste),
+            'a' => Some(ClipboardShortcut::SelectAll),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Sets up keyboard shortcuts for copy/paste (see [`clipboard_shortcut`]).
 ///
 /// The pressed key is translated to its Latin equivalent before matching.
 /// GDK reports `keyval` according to the *active* layout, so `Ctrl+Shift+C`
@@ -214,24 +263,28 @@ fn setup_keyboard_shortcuts(terminal: &Terminal) {
     let controller = gtk4::EventControllerKey::new();
     let term = terminal.clone();
     controller.connect_key_pressed(move |_, key, keycode, state| {
-        let mask = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
-        if state.contains(mask) {
-            let latin = crate::utils::latin_keyval(key, keycode);
-            match latin.to_unicode().map(|c| c.to_ascii_lowercase()) {
-                Some('c') => {
-                    if let Some(text) = term.text_selected(vte4::Format::Text) {
-                        term.display().clipboard().set_text(&text);
-                    }
-                    return glib::Propagation::Stop;
-                }
-                Some('v') => {
-                    super::safe_paste::paste_into_terminal(&term);
-                    return glib::Propagation::Stop;
-                }
-                _ => (),
-            }
+        // Every shortcut needs Ctrl or Command: skip the layout lookup for the
+        // plain keystrokes that make up nearly all terminal input.
+        if !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK) {
+            return glib::Propagation::Proceed;
         }
-        glib::Propagation::Proceed
+        let latin = crate::utils::latin_keyval(key, keycode);
+        let Some(shortcut) = latin
+            .to_unicode()
+            .and_then(|c| clipboard_shortcut(c.to_ascii_lowercase(), state))
+        else {
+            return glib::Propagation::Proceed;
+        };
+        match shortcut {
+            ClipboardShortcut::Copy => {
+                if let Some(text) = term.text_selected(vte4::Format::Text) {
+                    term.display().clipboard().set_text(&text);
+                }
+            }
+            ClipboardShortcut::Paste => super::safe_paste::paste_into_terminal(&term),
+            ClipboardShortcut::SelectAll => term.select_all(),
+        }
+        glib::Propagation::Stop
     });
     terminal.add_controller(controller);
 }
@@ -329,8 +382,16 @@ pub(crate) fn setup_context_menu(
     let reconnect_item = VteReconnectItem::new(reconnect);
     menu.append_section(None, &reconnect_item.section);
     let clipboard_section = gio::Menu::new();
-    clipboard_section.append(Some(&crate::i18n::i18n("Copy")), Some("terminal.copy"));
-    clipboard_section.append(Some(&crate::i18n::i18n("Paste")), Some("terminal.paste"));
+    clipboard_section.append_item(&menu_item_with_accel(
+        &crate::i18n::i18n("Copy"),
+        "terminal.copy",
+        "win.copy",
+    ));
+    clipboard_section.append_item(&menu_item_with_accel(
+        &crate::i18n::i18n("Paste"),
+        "terminal.paste",
+        "win.paste",
+    ));
     clipboard_section.append(
         Some(&crate::i18n::i18n("Select All")),
         Some("terminal.select-all"),
@@ -506,6 +567,25 @@ pub(crate) fn setup_context_menu(
     Some(reconnect_item)
 }
 
+/// A terminal-menu entry that runs `action` and shows the key bound to the
+/// window action `accel_action`.
+///
+/// The entry's own action lives in the terminal's `terminal.*` group, which GTK
+/// has no accelerator for, so the key is read from the application and set as
+/// the item's `accel` attribute, which the popover draws at the right. Read when
+/// the terminal is built: a key changed in Settings shows on terminals opened
+/// afterwards. An action with no key bound gets a plain entry.
+fn menu_item_with_accel(label: &str, action: &str, accel_action: &str) -> gtk4::gio::MenuItem {
+    let item = gtk4::gio::MenuItem::new(Some(label), Some(action));
+    let accel = gtk4::gio::Application::default()
+        .and_downcast::<gtk4::Application>()
+        .and_then(|app| app.accels_for_action(accel_action).into_iter().next());
+    if let Some(accel) = accel {
+        item.set_attribute_value("accel", Some(&accel.as_str().to_variant()));
+    }
+    item
+}
+
 /// The **Reconnect** entry at the head of a terminal's right-click menu.
 ///
 /// Offered only while the session has ended, so a live session's menu is the
@@ -537,10 +617,11 @@ impl VteReconnectItem {
     pub(crate) fn set_offered(&self, offered: bool) {
         if offered {
             if self.section.n_items() == 0 {
-                self.section.append(
-                    Some(&crate::i18n::i18n("Reconnect")),
-                    Some("terminal.reconnect"),
-                );
+                self.section.append_item(&menu_item_with_accel(
+                    &crate::i18n::i18n("Reconnect"),
+                    "terminal.reconnect",
+                    "win.reconnect-pane",
+                ));
             }
         } else {
             self.section.remove_all();
@@ -560,8 +641,8 @@ pub const SNIPPET_INLINE_LIMIT: usize = 5;
 ///
 /// - ≤ `SNIPPET_INLINE_LIMIT` snippets → each shown as a direct menu item
 ///   with action `win.run-snippet-direct('uuid')`.
-/// - More than limit → single "Execute Snippet…" item opening the picker.
-/// - No snippets → single "Execute Snippet…" item (opens manager).
+/// - Always, last → an "Execute Snippet…" item opening the picker (which says
+///   so when there are no snippets).
 pub fn rebuild_snippet_menu_section(
     section: &gtk4::gio::Menu,
     state: &crate::state::SharedAppState,
@@ -575,19 +656,20 @@ pub fn rebuild_snippet_menu_section(
         .filter(|s| s.target.is_terminal_compatible())
         .collect();
 
-    if snippets.len() <= SNIPPET_INLINE_LIMIT && !snippets.is_empty() {
+    if snippets.len() <= SNIPPET_INLINE_LIMIT {
         // Few snippets — show each inline for quick access
         for snippet in snippets {
             let action = format!("win.run-snippet-direct('{}')", snippet.id);
             section.append(Some(&snippet.name), Some(&action));
         }
-    } else {
-        // No snippets or too many — show picker
-        section.append(
-            Some(&crate::i18n::i18n("Execute Snippet…")),
-            Some("win.execute-snippet"),
-        );
     }
+    // The picker is always offered, after the inline entries when there are
+    // any: its menu entry is where the key of `win.execute-snippet` shows, and
+    // with a few snippets it used to be missing (issue #537).
+    section.append(
+        Some(&crate::i18n::i18n("Execute Snippet…")),
+        Some("win.execute-snippet"),
+    );
 }
 
 /// Hands `text` (the right-clicked terminal's selection) to the main window's
@@ -955,5 +1037,56 @@ mod vte_reconnect_item_tests {
         item.set_offered(false);
         assert!(items(&item).is_empty());
         assert!(!item.action.is_enabled());
+    }
+}
+
+#[cfg(test)]
+mod clipboard_shortcut_tests {
+    use super::{ClipboardShortcut, clipboard_shortcut};
+    use gtk4::gdk::ModifierType as M;
+
+    #[test]
+    fn ctrl_shift_copies_and_pastes_everywhere() {
+        let ctrl_shift = M::CONTROL_MASK | M::SHIFT_MASK;
+        assert_eq!(
+            clipboard_shortcut('c', ctrl_shift),
+            Some(ClipboardShortcut::Copy)
+        );
+        assert_eq!(
+            clipboard_shortcut('v', ctrl_shift),
+            Some(ClipboardShortcut::Paste)
+        );
+        assert_eq!(clipboard_shortcut('a', ctrl_shift), None);
+    }
+
+    #[test]
+    fn plain_ctrl_goes_to_the_remote_program() {
+        for key in ['a', 'c', 'v'] {
+            assert_eq!(clipboard_shortcut(key, M::CONTROL_MASK), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn command_keys_only_on_macos() {
+        let expected = |shortcut| cfg!(target_os = "macos").then_some(shortcut);
+        assert_eq!(
+            clipboard_shortcut('c', M::META_MASK),
+            expected(ClipboardShortcut::Copy)
+        );
+        assert_eq!(
+            clipboard_shortcut('v', M::META_MASK),
+            expected(ClipboardShortcut::Paste)
+        );
+        assert_eq!(
+            clipboard_shortcut('a', M::META_MASK),
+            expected(ClipboardShortcut::SelectAll)
+        );
+        // ⌘⌥C and ⌃⌘C are not the copy shortcut.
+        assert_eq!(clipboard_shortcut('c', M::META_MASK | M::ALT_MASK), None);
+        assert_eq!(
+            clipboard_shortcut('c', M::META_MASK | M::CONTROL_MASK),
+            None
+        );
+        assert_eq!(clipboard_shortcut('x', M::META_MASK), None);
     }
 }

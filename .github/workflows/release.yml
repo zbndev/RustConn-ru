@@ -6,6 +6,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Fail the GUI build when glib-compile-resources is missing instead of shipping
+  # an empty Font Awesome resource (rustconn/build.rs).
+  RUSTCONN_REQUIRE_FONTAWESOME: '1'
   # Must equal `channel` in rust-toolchain.toml and the same variable in ci.yml —
   # the CI `hygiene` job fails the build if any of the three drift apart. Without
   # this, a job asking for `stable` installs stable and then has the toolchain
@@ -63,7 +66,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
@@ -72,6 +75,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgtk-4-dev \
+            libglib2.0-dev-bin \
             libvte-2.91-gtk4-dev \
             libadwaita-1-dev \
             libwebkitgtk-6.0-dev \
@@ -89,7 +93,7 @@ jobs:
       # the source tree. Version-pinned like cargo-machete in ci.yml — a moving
       # upstream must not change the build silently.
       - name: Install cargo-auditable
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-auditable@0.7.7
 
@@ -133,6 +137,7 @@ jobs:
           
           # Docs and copyright
           cp README.md LICENSE NOTICE TRADEMARKS.md CHANGELOG.md "${PKG_DIR}/usr/share/doc/rustconn/"
+          install -m644 rustconn/assets/fontawesome/LICENSE.txt "${PKG_DIR}/usr/share/doc/rustconn/fontawesome-LICENSE.txt"
           cp debian/copyright "${PKG_DIR}/usr/share/doc/rustconn/copyright"
           
           # Locale files (compile .po to .mo)
@@ -238,6 +243,7 @@ jobs:
             gcc \
             make \
             pkg-config \
+            glib2-devel \
             gtk4-devel \
             vte291-gtk4-devel \
             libadwaita-devel \
@@ -352,6 +358,7 @@ jobs:
           mkdir -p staging/usr/share/licenses/rustconn staging/usr/share/doc/rustconn dist
           # Preserve the upstream licence and attribution notices in the RPM.
           cp LICENSE NOTICE staging/usr/share/licenses/rustconn/
+          install -m644 rustconn/assets/fontawesome/LICENSE.txt staging/usr/share/licenses/rustconn/fontawesome-LICENSE.txt
           cp README.md TRADEMARKS.md CHANGELOG.md staging/usr/share/doc/rustconn/
           
           # Copy binaries
@@ -440,7 +447,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
@@ -449,6 +456,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgtk-4-dev \
+            libglib2.0-dev-bin \
             libvte-2.91-gtk4-dev \
             libadwaita-1-dev \
             libwebkitgtk-6.0-dev \
@@ -460,7 +468,7 @@ jobs:
             gettext
 
       - name: Install cargo-auditable
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-auditable@0.7.7
 
@@ -498,6 +506,7 @@ jobs:
           cp target/release/rustconn-cli AppDir/usr/bin/
           msgfmt --desktop --template rustconn/assets/io.github.zbndev.RustConnRu.desktop -d po -o AppDir/usr/share/applications/io.github.zbndev.RustConnRu.desktop
           cp rustconn/assets/io.github.zbndev.RustConnRu.metainfo.xml AppDir/usr/share/metainfo/
+          install -Dm644 rustconn/assets/fontawesome/LICENSE.txt AppDir/usr/share/licenses/rustconn/fontawesome-LICENSE.txt
           
           # Copy icons
           cp rustconn/assets/icons/hicolor/scalable/apps/io.github.zbndev.RustConnRu.svg \

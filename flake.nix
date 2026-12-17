@@ -18,7 +18,7 @@
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "rustconn";
-          version = "0.27.8";
+          version = "0.28.0";
 
           src = self;
 
@@ -29,6 +29,8 @@
             cmake
             clang
             gettext
+            # glib-compile-resources for the bundled Font Awesome brand icons.
+            glib
             wrapGAppsHook4
           ];
 
@@ -76,6 +78,7 @@
 
           # GUI crate needs gettext (msgfmt) at build time for locale compilation
           RUSTCONN_SKIP_LOCALE_BUILD = "0";
+          RUSTCONN_REQUIRE_FONTAWESOME = "1";
 
           postInstall = ''
             # Install desktop file and icon
@@ -87,12 +90,14 @@
             # Install metainfo
             install -Dm644 rustconn/assets/io.github.zbndev.RustConnRu.metainfo.xml \
               $out/share/metainfo/io.github.zbndev.RustConnRu.metainfo.xml
+            install -Dm644 rustconn/assets/fontawesome/LICENSE.txt \
+              $out/share/licenses/rustconn/fontawesome-LICENSE.txt
           '';
 
           meta = with pkgs.lib; {
             description = "GTK4/libadwaita connection manager for SSH, RDP, VNC, SPICE, Telnet, Serial, Kubernetes";
             homepage = "https://github.com/zbndev/RustConn-ru";
-            license = licenses.gpl3Plus;
+            license = with licenses; [ gpl3Plus cc-by-40 ];
             maintainers = [ ];
             platforms = platforms.linux;
             mainProgram = "rustconn";

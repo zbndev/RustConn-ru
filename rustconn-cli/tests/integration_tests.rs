@@ -79,7 +79,12 @@ fn cli_command(args: &[&str], config_dir: &std::path::Path) -> Command {
         .env(
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", home.join("no-session-bus").display()),
-        );
+        )
+        // A `RUST_LOG` left in the developer's shell overrides `-v`/`-q` and
+        // turns on log lines the tests assert are absent (a release run in a
+        // terminal that had `RUST_LOG=rustconn=debug` exported failed
+        // `export_sums_up_what_it_skipped`).
+        .env_remove("RUST_LOG");
     cmd
 }
 
@@ -3200,4 +3205,208 @@ fn test_group_refuses_what_it_cannot_test() {
     );
     let neither = run_cli(&["test"], Some(dir));
     assert!(!neither.status.success(), "test ran with no target");
+}
+
+/// Subcommands that had no test at all: on an empty configuration each list
+/// command succeeds, and each lookup of a missing entry fails with a message
+/// that names it, never with a panic.
+#[test]
+fn untested_subcommands_answer_on_an_empty_configuration() {
+    let scratch = TempDir::new().expect("temp dir");
+    let dir = scratch.path();
+
+    for args in [
+        &["template", "list"][..],
+        &["cluster", "list"],
+        &["var", "list"],
+        &["smart-folder", "list"],
+        &["history", "list"],
+        &["stats"],
+        &["codec", "--help"],
+    ] {
+        let out = run_cli(args, Some(dir));
+        assert!(out.status.success(), "{args:?}: {}", stderr_str(&out));
+    }
+
+    for (args, expected) in [
+        (&["template", "show", "nope"][..], "not found"),
+        (&["cluster", "show", "nope"], "not found"),
+        (&["var", "show", "nope"], "not found"),
+        (&["smart-folder", "show", "nope"], "not found"),
+        (&["history", "show", "nope"], "Invalid UUID"),
+        (&["wol", "nope"], "not found"),
+    ] {
+        let out = run_cli(args, Some(dir));
+        let stderr = stderr_str(&out);
+        assert!(!out.status.success(), "{args:?} succeeded");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{args:?} panicked: {stderr}");
+    }
+}
+
+/// Round trips through the subcommands that had no test: each step must
+/// succeed, and the state it changes must be visible to the next command.
+#[test]
+fn cluster_template_and_var_round_trip_through_the_cli() {
+    let scratch = TempDir::new().expect("temp dir");
+    let dir = Some(scratch.path());
+    let ok = |args: &[&str]| {
+        let out = run_cli(args, dir);
+        assert!(out.status.success(), "{args:?}: {}", stderr_str(&out));
+        stdout_str(&out)
+    };
+
+    ok(&["var", "set", "region", "eu-west"]);
+    assert!(ok(&["var", "show", "region"]).contains("eu-west"));
+    assert!(ok(&["var", "list"]).contains("region"));
+    ok(&["var", "delete", "region"]);
+    assert!(!run_cli(&["var", "show", "region"], dir).status.success());
+
+    ok(&[
+        "template",
+        "create",
+        "--name",
+        "edge",
+        "--host",
+        "edge.test",
+    ]);
+    assert!(ok(&["template", "list"]).contains("edge"));
+    assert!(ok(&["template", "show", "edge"]).contains("edge.test"));
+    ok(&["template", "delete", "edge"]);
+    assert!(!run_cli(&["template", "show", "edge"], dir).status.success());
+
+    ok(&[
+        "add",
+        "--name",
+        "node1",
+        "--host",
+        "10.0.0.1",
+        "--protocol",
+        "rdp",
+    ]);
+    ok(&[
+        "cluster",
+        "create",
+        "--name",
+        "pool",
+        "--connections",
+        "node1",
+    ]);
+    assert!(ok(&["cluster", "list"]).contains("pool"));
+    assert!(ok(&["cluster", "show", "pool"]).contains("node1"));
+    ok(&["cluster", "delete", "pool"]);
+    assert!(!run_cli(&["cluster", "show", "pool"], dir).status.success());
+}
+
+/// `pin`, `unpin` and `move` change one connection and leave the rest alone.
+#[test]
+fn pin_unpin_and_move_change_a_saved_connection() {
+    let scratch = TempDir::new().expect("temp dir");
+    let dir = Some(scratch.path());
+    let ok = |args: &[&str]| {
+        let out = run_cli(args, dir);
+        assert!(out.status.success(), "{args:?}: {}", stderr_str(&out));
+        stdout_str(&out)
+    };
+
+    ok(&[
+        "add",
+        "--name",
+        "node1",
+        "--host",
+        "10.0.0.1",
+        "--protocol",
+        "rdp",
+    ]);
+    ok(&["pin", "node1"]);
+    ok(&["unpin", "node1"]);
+    ok(&["move", "node1", "--group", "lab"]);
+    assert!(ok(&["list", "--group", "lab"]).contains("node1"));
+
+    for args in [&["pin", "ghost"][..], &["unpin", "ghost"]] {
+        let out = run_cli(args, dir);
+        assert!(!out.status.success(), "{args:?} succeeded");
+        assert!(!stderr_str(&out).contains("panicked"), "{args:?}");
+    }
+}
+
+/// `dynamic-folder` used to panic without a Tokio runtime and never saved what
+/// `set` and `remove` changed; `recording list` has nothing to set up.
+#[test]
+fn dynamic_folder_set_and_remove_persist_and_recording_lists() {
+    let scratch = TempDir::new().expect("temp dir");
+    let dir = Some(scratch.path());
+    let ok = |args: &[&str]| {
+        let out = run_cli(args, dir);
+        assert!(out.status.success(), "{args:?}: {}", stderr_str(&out));
+        stdout_str(&out)
+    };
+
+    assert!(ok(&["dynamic-folder", "list"]).contains("No dynamic folders"));
+    ok(&["group", "create", "--name", "inventory"]);
+    ok(&["dynamic-folder", "set", "inventory", "--script", "true"]);
+    // A second process sees the saved configuration.
+    assert!(ok(&["dynamic-folder", "list"]).contains("inventory"));
+    assert!(ok(&["dynamic-folder", "show", "inventory"]).contains("true"));
+    ok(&["dynamic-folder", "remove", "inventory"]);
+    assert!(ok(&["dynamic-folder", "list"]).contains("No dynamic folders"));
+    ok(&["recording", "list"]);
+}
+
+/// The offline paths of `recording import`/`delete`, `codec download-h264` and
+/// `wol`: none of them may reach the network, and a bad input is an error that
+/// names the problem, never a panic.
+#[test]
+fn recording_codec_and_wol_work_offline() {
+    let scratch = TempDir::new().expect("temp dir");
+    let dir = Some(scratch.path());
+    let ok = |args: &[&str]| {
+        let out = run_cli(args, dir);
+        assert!(out.status.success(), "{args:?}: {}", stderr_str(&out));
+        stdout_str(&out)
+    };
+
+    // Import a scriptreplay pair, see it listed, then delete it by name.
+    let data = scratch.path().join("session.data");
+    let timing = scratch.path().join("session.timing");
+    std::fs::write(&data, "Script started\nhello\n").expect("write data file");
+    std::fs::write(&timing, "0.1 6\n0.2 6\n").expect("write timing file");
+    let imported = ok(&[
+        "recording",
+        "import",
+        data.to_str().expect("utf-8 path"),
+        timing.to_str().expect("utf-8 path"),
+    ]);
+    let name = imported
+        .split('\'')
+        .nth(1)
+        .unwrap_or_else(|| panic!("no recording name in: {imported}"))
+        .to_string();
+    assert!(ok(&["recording", "list"]).contains(&name));
+    assert!(ok(&["recording", "delete", &name, "--force"]).contains("Deleted"));
+    let gone = run_cli(&["recording", "delete", &name, "--force"], dir);
+    assert!(
+        !gone.status.success(),
+        "a deleted recording was found again"
+    );
+    assert!(stderr_str(&gone).contains("not found"));
+
+    let missing = run_cli(
+        &["recording", "import", "/nonexistent/a", "/nonexistent/b"],
+        dir,
+    );
+    assert!(!missing.status.success());
+    assert!(!stderr_str(&missing).contains("panicked"));
+
+    // Without the licence flag the download prints what it would do and stops.
+    let notice = ok(&["codec", "download-h264"]);
+    assert!(
+        notice.contains("--accept-cisco-license"),
+        "no licence notice: {notice}"
+    );
+
+    // A malformed address is rejected before anything is sent.
+    let bad = run_cli(&["wol", "not-a-mac"], dir);
+    assert!(!bad.status.success());
+    assert!(!stderr_str(&bad).contains("panicked"));
 }

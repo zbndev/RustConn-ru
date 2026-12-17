@@ -6,7 +6,7 @@
 //!
 //! # GTK Widget Lifecycle Pattern
 //!
-//! Throughout this crate, you'll see struct fields marked with `#[allow(dead_code)]`.
+//! Throughout this crate, you'll see struct fields marked with `#[expect(dead_code, reason = "...")]`.
 //! These are **intentionally kept alive** for GTK widget lifecycle management:
 //!
 //! - **Signal handlers**: `connect_clicked()`, `connect_changed()`, etc. hold references
@@ -16,12 +16,15 @@
 //! **⚠️ WARNING**: Removing these "unused" fields will cause **segmentation faults**
 //! when GTK signals fire, because the signal handler closures capture these references.
 //!
+//! Items that only some feature or build configurations use (for example WebKitGTK) carry
+//! `allow(dead_code, reason = "...")` instead.
+//!
 //! ## Example
 //!
 //! ```ignore
 //! pub struct MyDialog {
 //!     window: adw::Window,
-//!     #[allow(dead_code)] // Kept alive for connect_clicked() handler
+//!     #[expect(dead_code, reason = "kept alive for the connect_clicked() handler")]
 //!     save_button: gtk4::Button,
 //! }
 //! ```
@@ -65,6 +68,7 @@ pub mod async_utils;
 pub mod audio;
 pub mod automation;
 pub mod cairo_buffer;
+mod cairo_css;
 pub mod command_macros;
 mod connecting_overlay;
 pub mod detached_window;
@@ -80,6 +84,7 @@ pub mod embedded_vnc_types;
 #[cfg(feature = "web-embedded")]
 pub mod embedded_web;
 pub mod external_session;
+pub mod fontawesome;
 mod frame_viewport;
 pub mod i18n;
 mod i18n_markers;
@@ -93,11 +98,14 @@ mod renderer;
 pub mod script_runner;
 pub mod session;
 pub mod session_group_window;
+#[cfg(target_os = "macos")]
+mod sftp_opener;
 mod shutdown;
 mod sidebar;
 mod sidebar_types;
 mod sidebar_ui;
 pub mod smart_folder_ui;
+pub mod spin_scroll;
 pub mod spinner;
 pub mod split_view;
 mod startup_config;
@@ -111,6 +119,17 @@ mod vault_miss_cache;
 mod vault_ops;
 mod web_zoom;
 mod window;
+
+/// Makes this process use the configuration directory named by `--config-dir`.
+///
+/// An argument error is left to [`answer_command_line`], which reports it.
+fn apply_config_dir_argument() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let cwd = std::env::current_dir().ok();
+    if let Ok(Some(dir)) = launch::config_dir_arg(&args, cwd.as_deref()) {
+        rustconn_core::config::set_config_dir_override(dir);
+    }
+}
 
 /// Answers `--help` and `--version` and refuses argument errors, in the
 /// process that was launched and before any window opens.
@@ -165,13 +184,16 @@ fn print_usage() {
          Options:\n  \
            --shell              Open a local shell on startup\n  \
            --connect <NAME|UUID> Connect to a saved connection\n  \
+           --quick-connect      Open the Quick Connect dialog\n  \
+           --minimized          Start with the window minimised\n  \
+           --config-dir <DIR>   Use DIR as the configuration directory (also RUSTCONN_CONFIG_DIR)\n  \
            -h, --help           Print this help message\n  \
            -V, --version        Print version\n\n\
          Arguments:\n  \
            FILE.rdp             Open and connect from an .rdp file\n  \
            FILE.vv              Open and connect from a virt-viewer .vv file\n  \
            URL                  Open a telnet://, vnc:// or rdp:// link in Quick Connect\n\n\
-         If RustConnRu is already running, these open in its window."
+         If RustConnRu is already running, these open in its window, except with --config-dir,\n         which starts a separate instance on its own directory.\n         Only the configuration moves: credential stores, the machine key and recordings are shared."
     );
 }
 
@@ -476,6 +498,10 @@ fn main() -> gtk4::glib::ExitCode {
     // This MUST happen before i18n::init() which uses bundle detection.
     #[cfg(target_os = "macos")]
     configure_macos_bundle();
+
+    // `--config-dir <DIR>` must be known before anything reads the configuration,
+    // the saved language included.
+    apply_config_dir_argument();
 
     // Initialize internationalization (gettext). A failure is reported once
     // logging is up, below; the app then runs untranslated.

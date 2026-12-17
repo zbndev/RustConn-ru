@@ -81,8 +81,8 @@ modules:
       - -DFASTFLOAT_TEST=OFF
     sources:
       - type: archive
-        url: https://github.com/fastfloat/fast_float/archive/refs/tags/v8.4.0.tar.gz
-        sha256: 0bf4277827259720028bbef6c11d400f07482608bea5952b289baaef6af141a4
+        url: https://github.com/fastfloat/fast_float/archive/refs/tags/v9.0.1.tar.gz
+        sha256: d17f29096a4a05562eff5f9480deac1173ba860c39c44e46e974de7536a5ae8c
 
   - name: vte
     buildsystem: meson
@@ -343,6 +343,7 @@ modules:
     buildsystem: simple
     build-options:
       env:
+        RUSTCONN_REQUIRE_FONTAWESOME: '1'
         CARGO_NET_OFFLINE: 'true'
         PKG_CONFIG_PATH: /app/lib64/pkgconfig:/app/lib/pkgconfig:/app/share/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig
     build-commands:
@@ -362,6 +363,7 @@ modules:
       - install -Dm755 target/release/rustconn-cli /app/bin/rustconn-cli
       - install -d /app/share/applications
       - msgfmt --desktop --template rustconn/assets/io.github.zbndev.RustConnRu.desktop -d po -o /app/share/applications/io.github.zbndev.RustConnRu.desktop
+      - install -Dm644 rustconn/assets/fontawesome/LICENSE.txt /app/share/licenses/rustconn/fontawesome-LICENSE.txt
       - install -Dm644 rustconn/assets/io.github.zbndev.RustConnRu-rdp.xml /app/share/mime/packages/io.github.zbndev.RustConnRu-rdp.xml
       - install -Dm644 rustconn/assets/io.github.zbndev.RustConnRu-vv.xml /app/share/mime/packages/io.github.zbndev.RustConnRu-vv.xml
       - install -Dm644 rustconn/assets/io.github.zbndev.RustConnRu.metainfo.xml /app/share/metainfo/io.github.zbndev.RustConnRu.metainfo.xml

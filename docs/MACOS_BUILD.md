@@ -205,7 +205,7 @@ The audit steps require both tools locally:
 cargo install cargo-audit cargo-outdated --locked
 ```
 
-Accepted advisories are declared in `deny.toml` and `.cargo/audit.toml`. `RUSTSEC-2023-0071` (rsa Marvin Attack, reached only through IronRDP) is accepted there with its rationale and review trigger, so the audit passes without hiding new findings.
+Accepted advisories are declared in `deny.toml` and `.cargo/audit.toml`, each with its rationale and review trigger, so the audit passes without hiding new findings.
 
 For focused iterations:
 
@@ -384,6 +384,12 @@ GDK_DEBUG=opengl rustconn              # which GL renderer the guest hands out
 ```
 
 `Settings ▸ Interface ▸ Rendering` overrides the automatic choice in either direction, and an explicit `GSK_RENDERER` in the environment overrides both. Note that `GDK_SCALE` is an X11-only variable — the macOS backend takes its scale factor from `NSWindow.backingScaleFactor`, so setting it in a wrapper script does nothing.
+
+### Renderer Choice on Apple Silicon
+
+On bare metal, Automatic keeps GTK's GPU renderer. Its weak spot is heavy terminal output: GSK uploads glyph textures through Apple's OpenGL-over-Metal layer, and the driver re-tiles each upload on the CPU (`agxsTwiddleAddressCommon` in `AGXMetalG13X`), as profiled in [#533](https://github.com/totoshko88/RustConn/pull/533). Cairo avoids that cost but draws in software instead, and on an M1 Pro (GTK 4.24.2) the GTK main thread was about 60% busy rendering with either renderer while a local shell printed at full speed. The window reacts late to clicks in that state whichever renderer is active; without terminal output, Settings opens in about 140 ms with both.
+
+If Cairo feels better on your Mac (steadier scrolling, less CPU), choose it by hand: `Settings ▸ Interface ▸ Rendering ▸ Software (Cairo)`, applied on the next start, or `GSK_RENDERER=cairo rustconn` for one run. The log names the renderer in force (`rustconn::renderer`).
 
 ## Architecture Notes
 

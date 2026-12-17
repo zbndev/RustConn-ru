@@ -55,7 +55,7 @@ des = "0.9"
 md-5 = "0.11"
 csv = "1"
 glob = "0.3"
-shell-words = "1"
+shell-words = { workspace = true }
 quick-xml = { version = "0.42", features = ["serialize"] }
 argon2 = { workspace = true }
 hostname = "0.4"
@@ -118,8 +118,8 @@ zune-jpeg = { version = "0.5.15", optional = true }
 #     xfreerdp3 fallback.
 #   * Drive change notifications: needs ClientDriveNotifyChangeDirectoryResponse
 #     in ironrdp-rdpdr; inotify detection works, the response cannot be sent.
-ironrdp-connector = { version = "0.12", optional = true }
-ironrdp-session = { version = "0.13", optional = true }
+ironrdp-connector = { version = "0.13", optional = true }
+ironrdp-session = { version = "0.14", optional = true }
 ironrdp-graphics = { version = "0.11", optional = true }
 ironrdp-pdu = { version = "0.11", optional = true }
 ironrdp-core = { version = "0.3", optional = true }
@@ -131,15 +131,15 @@ ironrdp-rdpdr = { version = "0.9.1", optional = true }
 # dynamic virtual channels
 ironrdp-dvc = { version = "0.10", optional = true }
 # dynamic resolution changes (MS-RDPEDISP)
-ironrdp-displaycontrol = { version = "0.10", optional = true }
+ironrdp-displaycontrol = { version = "0.11", optional = true }
 # audio output (MS-RDPEA)
 ironrdp-rdpsnd = { version = "0.11", optional = true }
 # microphone (MS-RDPEAI, AUDIO_INPUT channel)
-ironrdp-rdpeai = { version = "0.2", optional = true }
+ironrdp-rdpeai = { version = "0.3", optional = true }
 # echo DVC for RTT measurement (MS-RDPEECO)
 ironrdp-echo = { version = "0.6", optional = true }
 ironrdp-input = { version = "0.9", optional = true }
-ironrdp-tokio = { version = "0.12", features = ["reqwest-native-tls"], optional = true }
+ironrdp-tokio = { version = "0.13", features = ["reqwest-native-tls"], optional = true }
 ironrdp-tls = { version = "0.3", features = ["native-tls"], optional = true }
 # `ironrdp_tls::upgrade` returns the server certificate as an `x509_cert::Certificate`;
 # we re-encode it to DER to compute the TOFU fingerprint. Same version already in the
@@ -153,6 +153,10 @@ ironrdp-mstsgu = { version = "0.1", features = ["native-tls"], optional = true }
 native-tls = { workspace = true, optional = true }
 # `user` for `getuid`: the mc wrapper root must belong to this user (mc_ssh).
 nix = { workspace = true, features = ["fs", "net", "signal", "process", "user"] }
+# SCM_RIGHTS for the privileged bind helper: recvmsg hands back owned
+# descriptors, so the workspace's `unsafe_code = "deny"` holds. Already in the
+# tree through tempfile/xattr/zbus; only the `net` feature is new.
+rustix = { version = "1.1", features = ["net"] }
 # MPTCP (Multipath TCP) socket creation — safe API, no unsafe needed
 socket2 = { workspace = true }
 
@@ -232,6 +236,10 @@ criterion = { version = "0.8.2", features = ["html_reports"] }
 
 [[bench]]
 name = "search_bench"
+harness = false
+
+[[bench]]
+name = "store_bench"
 harness = false
 
 [lints]

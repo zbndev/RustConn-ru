@@ -22,7 +22,7 @@
 
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "rustconn";
-  version = "0.27.8";
+  version = "0.28.0";
 
   # Reference-only recipe: build from this checkout instead of inventing a
   # fork release tag or pulling upstream sources with fork-specific assets.
@@ -38,6 +38,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
     cmake
     clang
     gettext
+    # glib-compile-resources for the bundled Font Awesome brand icons.
+    glib
     wrapGAppsHook4
   ];
 
@@ -73,6 +75,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   '';
 
   doCheck = false;
+  RUSTCONN_REQUIRE_FONTAWESOME = "1";
 
   installPhase = ''
     runHook preInstall
@@ -90,6 +93,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
     install -Dm644 rustconn/assets/io.github.zbndev.RustConnRu.metainfo.xml \
       "$out/share/metainfo/io.github.zbndev.RustConnRu.metainfo.xml"
+    install -Dm644 rustconn/assets/fontawesome/LICENSE.txt \
+      "$out/share/licenses/rustconn/fontawesome-LICENSE.txt"
 
     # Compile and install gettext message catalogues
     for po_file in po/*.po; do
@@ -115,7 +120,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     '';
     homepage = "https://github.com/zbndev/RustConn-ru";
     changelog = "https://github.com/totoshko88/RustConn/blob/v${finalAttrs.version}/CHANGELOG.md";
-    license = lib.licenses.gpl3Plus;
+    license = with lib.licenses; [ gpl3Plus cc-by-40 ];
     maintainers = with lib.maintainers; [ totoshko88 ];
     platforms = lib.platforms.linux;
     mainProgram = "rustconn";

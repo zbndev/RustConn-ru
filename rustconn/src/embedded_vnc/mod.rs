@@ -585,7 +585,28 @@ impl EmbeddedVncWidget {
                         return glib::ControlFlow::Break;
                     }
                     VncClientEvent::ResolutionChanged { width, height } => {
-                        tracing::debug!("[EmbeddedVNC] Resolution changed: {}x{}", width, height);
+                        // A server answers every full (non-incremental) update
+                        // request with its desktop layout again, so a layout of
+                        // the current size is not a resize. Refreshing on it
+                        // would request the whole screen, get the layout back
+                        // and loop, about 60 full frames a second.
+                        let resized =
+                            *vnc_width_ref.borrow() != width || *vnc_height_ref.borrow() != height;
+                        if resized {
+                            tracing::debug!(
+                                "[EmbeddedVNC] Resolution changed: {}x{}",
+                                width,
+                                height
+                            );
+                            // After a resize the server repaints only what
+                            // changes, so the framebuffer reaches the viewer
+                            // blank until something moves — the fit-to-window
+                            // request is the common case. Ask for the whole
+                            // screen once, the way TigerVNC does after resizing.
+                            if let Some(ref sender) = *command_sender_ref.borrow() {
+                                let _ = sender.try_send(VncClientCommand::RefreshScreen);
+                            }
+                        }
                         *vnc_width_ref.borrow_mut() = width;
                         *vnc_height_ref.borrow_mut() = height;
                         cairo_buffer.borrow_mut().resize(width, height);
@@ -629,12 +650,20 @@ impl EmbeddedVncWidget {
                         drawing_area.queue_draw();
                     }
                     VncClientEvent::Error(msg) => {
-                        tracing::error!("[EmbeddedVNC] Error: {}", msg);
-
                         // Handle "unexpected end of file" as a disconnect rather than a hard error
-                        // This often happens when the server closes the connection cleanly but abruptly
-                        if msg.contains("unexpected end of file") {
-                            tracing::debug!("[EmbeddedVNC] Treating EOF as disconnect");
+                        // This often happens when the server closes the connection cleanly but abruptly.
+                        // "isn't started. Or it is already closed" is the VNC client
+                        // reporting a command sent after its connection ended, as on
+                        // shutdown: a teardown, not a failure, so it must not mark the
+                        // sidebar row failed, and is not logged as an error either.
+                        let is_disconnect = msg.contains("unexpected end of file")
+                            || msg.contains("already closed");
+                        if is_disconnect {
+                            tracing::debug!("[EmbeddedVNC] {msg}: treating it as a disconnect");
+                        } else {
+                            tracing::error!("[EmbeddedVNC] Error: {}", msg);
+                        }
+                        if is_disconnect {
                             *state.borrow_mut() = VncConnectionState::Disconnected;
                             toolbar_auto_hide.hide();
                             if let Some(ref callback) = *on_state_changed.borrow() {

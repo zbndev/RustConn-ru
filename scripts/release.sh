@@ -39,6 +39,16 @@ if [[ -d "$HOME/.cargo/bin" ]]; then
     export PATH
 fi
 
+# A multi-user Nix install puts nix on PATH only through /etc/profile.d/nix.sh,
+# which a non-login shell (an IDE terminal, `bash --noprofile`) never reads; the
+# flake gate in 5e then reported "nix is not installed" on a machine that has it.
+# Appended, not prepended: a nix already on PATH keeps precedence.
+NIX_DEFAULT_BIN=/nix/var/nix/profiles/default/bin
+if ! command -v nix >/dev/null && [[ -x "$NIX_DEFAULT_BIN/nix" ]]; then
+    PATH="$PATH:$NIX_DEFAULT_BIN"
+    export PATH
+fi
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Colors (only when stdout is a TTY)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -265,6 +275,16 @@ if command -v appstreamcli >/dev/null; then
     ok "metainfo.xml passes appstreamcli validate"
 else
     skipped "AppStream validation" "appstreamcli is not installed"
+fi
+
+# 4b2. Screenshots are pinned to a published fork commit, not a mutable branch
+#      or a release tag that the maintainer has not created yet.
+if grep -q "/rustconn/assets/screenshots/" "$METAINFO"; then
+    if grep "/rustconn/assets/screenshots/" "$METAINFO" |
+        grep -Ev 'https://raw\.githubusercontent\.com/zbndev/RustConn-ru/[0-9a-f]{40}/rustconn/assets/screenshots/' >/dev/null; then
+        fail "$METAINFO has screenshot URLs not pinned to a fork commit"
+    fi
+    ok "metainfo.xml screenshots are pinned to a fork commit"
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────

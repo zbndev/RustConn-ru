@@ -6,13 +6,13 @@
 #
 
 Name:           rustconn
-Version:        0.27.8
+Version:        0.28.0
 Release:        0
 # rpmlint caps Summary at 79 characters (summary-too-long, badness 200); the
 # protocol list belongs in %%description, which has room for all of it. Kept in
 # step with debian.control's short description.
 Summary:        Modern connection manager for SSH, RDP, VNC, SPICE and more
-License:        GPL-3.0-or-later
+License:        GPL-3.0-or-later AND CC-BY-4.0
 URL:            https://github.com/zbndev/RustConn-ru
 Source0:        %{name}-%{version}.tar.xz
 Source1:        vendor.tar.zst
@@ -75,6 +75,9 @@ BuildRequires:  alsa-lib-devel
 # the dependency solver when they are not met, which is a much less obvious
 # error, so state them here.
 BuildRequires:  pkgconfig(gtk4) >= 4.14
+# glib-compile-resources, for the bundled Font Awesome brand icons; rustconn/build.rs
+# fails the build without it because RUSTCONN_REQUIRE_FONTAWESOME is exported below.
+BuildRequires:  glib2-devel
 BuildRequires:  pkgconfig(vte-2.91-gtk4) >= 0.76
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
 BuildRequires:  pkgconfig(dbus-1)
@@ -125,6 +128,7 @@ Recommends:     tigervnc
 Recommends:     virt-viewer
 Recommends:     picocom
 Recommends:     kubectl
+Recommends:     polkit
 # Used by the external FreeRDP fallback client for /gfx:AVC420, which accepts a
 # distribution build. The *embedded* client cannot: it loads through
 # openh264-sys2, which validates the library's SHA-256 against Cisco's own
@@ -218,6 +222,7 @@ EOF
 %endif
 
 %build
+export RUSTCONN_REQUIRE_FONTAWESOME=1
 # The bundled toolchain again: %%prep and %%build are separate shell invocations, so
 # the PATH set there does not survive to here.
 %if 0%{?bundled_rust}
@@ -385,7 +390,7 @@ done
 # external binary — and expect to keep that list honest by hand.
 
 %files -f %{name}.lang
-%license LICENSE NOTICE
+%license LICENSE NOTICE rustconn/assets/fontawesome/LICENSE.txt
 %doc README.md CHANGELOG.md TRADEMARKS.md docs/
 %{_bindir}/rustconn
 %{_bindir}/rustconn-cli
@@ -396,6 +401,68 @@ done
 %{_datadir}/icons/hicolor/*/apps/io.github.zbndev.RustConnRu.*
 
 %changelog
+* Thu Dec 17 2026 Anton Isaiev <totoshko88@gmail.com> - 0.28.0-0
+- Version bump to 0.28.0
+- Added: an icon picker for the Icon fields of connections, groups, templates, Smart Folders, the wizard and Batch Edit (PR #538, @giuliolibrando)
+- Added: the icon picker has a Font Awesome page with 609 brand logos of systems, clouds and vendors (PR #556, @giuliolibrando)
+- Added: rustconn --quick-connect opens an empty Quick Connect dialog and rustconn --minimized starts with the window minimised
+- Added: rustconn --config-dir DIR and RUSTCONN_CONFIG_DIR run the GUI on its own configuration directory as a separate instance; RUSTCONN_CONFIG_DIR exported for the session now also moves the GUI. The credential stores and the keyring stay shared with the default directory
+- Added: a Max Files field in the connection editor keeps only the newest N log files of a connection (use 2 or more with parallel sessions of one connection)
+- Added: a search field in the Select Tab list of an empty split pane when more than six tabs are open
+- Added: a shortcut for Execute Snippet (Ctrl+Alt+E) and key labels in the terminal menu, which always lists Execute Snippet (issue #537)
+- Added: the connection editor reopens on the tab you left it on (issue #537)
+- Changed: the connection editor opens faster, the dialog now measures only the page on screen (PR #534, @giuliolibrando)
+- Changed: the SPICE settings that remote-viewer ignores are greyed out
+- Changed: smoother scrolling with the Cairo renderer, whose CSS no longer draws single borders through per-side gradients (findings from PR #535, @giuliolibrando)
+- Changed: the strings new in this release are translated in all 19 catalogues, machine-written outside Ukrainian
+- Fixed: the connection editor finds imported passwords (PR #563, @giuliolibrando)
+- Fixed: unlocking the portable file at connect time is remembered, and a portable passphrase entered in Settings with Don't save lasts the session (PR #564, @giuliolibrando)
+- Fixed: SSH config import keeps the jump host in the editor, and hosts without an IdentityFile can be saved (PR #562, @giuliolibrando)
+- Fixed: unlocking Bitwarden in Settings updates the Status row too
+- Fixed: TFTP on port 69 no longer fails on macOS right after the administrator prompt
+- Documentation: the CLI reference explains BW_SESSION for rustconn-cli with Bitwarden
+- Fixed: the scroll wheel no longer changes number fields such as a port (PR #548, @giuliolibrando)
+- Fixed: a Bitwarden read no longer waits 30 seconds for a bw that has finished (PR #554, @giuliolibrando)
+- Fixed: closing a session no longer logs SSH monitoring failures
+- Fixed: a connection with no host and port, such as Kubernetes, no longer starts an auto-reconnect probe that cannot succeed
+- Fixed: a closing VNC session no longer logs an error
+- Fixed: a group rename or move no longer overwrites a different stored password in the keyring or Keychain, keeps a key another connection still uses, and no longer logs errors for entries that do not exist
+- Fixed: the TFTP administrator helper is checked along its whole path before pkexec runs it
+- Dependencies: patch updates, among them hyper-rustls 0.27.11, picky-asn1-x509 0.16.2 and zune-jpeg 0.5.17; the Flatpak's bundled fast_float 9.0.1
+- Internal: a release build fails without glib-compile-resources (RUSTCONN_REQUIRE_FONTAWESOME) instead of shipping without the Font Awesome icons
+- Internal: one copy of the vault key planners in rustconn-core, unused code removed, store benchmarks, and release scripts that pin the metainfo screenshots to the release tag
+
+* Tue Dec 15 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.11-0
+- Version bump to 0.27.11
+- Added: sidebar context menus show each item's keyboard shortcut at the right (issue #537)
+- Fixed: GNOME Remote Login (issue #392) no longer makes the embedded RDP client reconnect endlessly; the client follows the server's two redirections (login screen, then the user's session) in the same tab, checking the certificate the redirecting server reported before it sends a password (PR #546, @iliqiliev)
+- Fixed: embedded RDP signs in to Protected Users accounts with Kerberos (issue #351) through sspi 0.24
+- Fixed: a VNC connection that fails before it connects no longer stays on connecting in the sidebar
+- Fixed: the connection editor no longer shows the Windows Domain row for SSH connections (PR #539, @giuliolibrando)
+- Fixed: macOS: Cmd+C, Cmd+V and Cmd+A work in terminal sessions (PR #545, @giuliolibrando)
+- Fixed: macOS: the interface language works when started from the Dock or Finder, and a language picked in Settings applies (PR #540, @giuliolibrando)
+- Fixed: macOS: Open SFTP no longer opens VLC; a registered file-transfer client or FileZilla is used, otherwise a message says what to install (PR #543, @giuliolibrando)
+- Fixed: monitoring bar tooltips no longer close as soon as they open, and the Disk tooltip lists disks instead of container mounts (PR #544, @giuliolibrando)
+- Fixed: empty lists in dialogs show a padded placeholder row (PR #541, @giuliolibrando)
+- Fixed: rustconn-cli dynamic-folder no longer panics, and set, remove and refresh save their changes
+- Fixed: Italian uses one term for jump host (PR #542, @giuliolibrando)
+- Dependencies: IronRDP December 2026 releases (ironrdp-connector 0.13, ironrdp-session 0.14, ironrdp-tokio 0.13, ironrdp-displaycontrol 0.11, ironrdp-rdpeai 0.3); RUSTSEC-2023-0071 (rsa) is fixed instead of ignored; jni 0.22.5
+* Tue Dec 15 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.10-0
+- Version bump to 0.27.10
+- Added: TFTP port 69 without running RustConn as root: choosing the standard port offers Start with Administrator Rights, which opens only the UDP socket through pkexec (macOS: the administrator prompt) and keeps serving files as your own user (PR #530, @shafiev). The helper runs as root only when it and its directory are root-owned and not group- or world-writable on Linux; the received socket is close-on-exec; a running TFTP server is stopped first and the helper's error is shown; the packages recommend pkexec/polkit
+- Added: Local Shell action in the launcher's right-click menu (rustconn --shell), plus the GTK category and StartupNotify in the desktop entry
+- Fixed: elevated credentials type the sudo, su and doas password again (issue #531); since 0.27.7 the cursor line was read empty, so no repeatable expect rule ever answered, in any language
+- Fixed: the embedded VNC viewer no longer requests the whole screen about 60 times a second; since 0.27.9 every desktop-size report asked for a full frame, and the server answers each full request with its size again. A full refresh now follows only a real size change
+- Changed: the AppStream metainfo no longer lists a remote icon URL
+- Documentation: the pager instruction in the script reference, SPICE notes (Show Local Cursor has no effect with remote-viewer), README and CLI reference corrections, and the heapless and zbus advisories recorded in deny.toml
+- Internal: removed the unused OnlineAction enum, the ImportOperationResult alias and the dead .drop-into-group CSS; po/target build output is no longer tracked; shell-words is declared once in the workspace; a smoke test now covers the template, cluster, var, smart-folder, history, stats, codec and wol subcommands
+- Dependencies: ironrdp-graphics 0.11.2, tar 0.4.47, tracing 0.1.45, tracing-subscriber 0.3.24; Flatpak sources follow Cargo.lock
+* Mon Dec 14 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.9-0
+- Version bump to 0.27.9
+- Added: Settings -> Terminal -> "Wheel sends PageUp/PageDown" (off by default): on a full-screen program the wheel sends PageUp/PageDown instead of arrow keys, for interfaces such as agent TUIs that scroll on those keys; it yields to a program whose mouse tracking reaches the terminal (PR #526, @asgitcode-tech; design by @HAD-s, #525)
+- Fixed: opening a connection's files no longer breaks on a user name or folder with special characters such as @, #, ? or %
+- Fixed: a VNC session shows its desktop immediately after a desktop-size change (PR #527, @asgitcode-tech)
+- Dependencies: Flatpak fast_float 9.0.0 (VTE build dependency), autocfg 1.5.2, openssl-macros 0.1.2, wide 1.8.0, yuv 0.8.23; Flatpak sources and CLI downloads current; no advisories reported by cargo deny
 * Sat Dec 12 2026 Anton Isaiev <totoshko88@gmail.com> - 0.27.8-0
 - Version bump to 0.27.8
 - Added: .rdp and .vv files handed over by Finder open in RustConn on macOS
