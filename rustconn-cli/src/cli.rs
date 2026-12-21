@@ -33,6 +33,19 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_color: bool,
 
+    /// Exit with 3 when a connection is not found, 4 when RustConn refuses to
+    /// start a command and 5 when a command ran and failed (default: 2, 1 or 2
+    /// and 2). A group that is not found stays 1. Also set by
+    /// RUSTCONN_DETAILED_EXIT_CODES=1 (or true, yes, on)
+    #[arg(
+        long,
+        global = true,
+        env = "RUSTCONN_DETAILED_EXIT_CODES",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    pub detailed_exit_codes: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -51,9 +64,13 @@ pub enum Commands {
         #[arg(short, long)]
         protocol: Option<String>,
 
-        /// Filter connections by group name
+        /// Filter connections by group name (the group's own connections;
+        /// add --recursive for its sub-groups' too)
         #[arg(short, long)]
         group: Option<String>,
+        /// With --group, also list the connections of every sub-group
+        #[arg(short, long, requires = "group")]
+        recursive: bool,
 
         /// Filter connections by tag
         #[arg(short, long)]
@@ -143,8 +160,9 @@ pub enum Commands {
         #[arg(long, default_value = "115200")]
         baud_rate: Option<u32>,
 
-        /// Custom icon (emoji/unicode or GTK icon name, e.g. "🏢",
-        /// "starred-symbolic")
+        /// Custom icon: an emoji ("🏢"), an icon theme name
+        /// ("starred-symbolic") or a bundled Font Awesome brand
+        /// ("fa-brands-ubuntu-symbolic", fa-brands-NAME-symbolic)
         #[arg(long)]
         icon: Option<String>,
 
@@ -235,6 +253,11 @@ pub enum Commands {
         /// Placeholders: {host}, {user}, {port}
         #[arg(long, value_name = "COMMAND")]
         custom_command: Option<String>,
+
+        /// Keep a local shell open after the generic command finishes
+        /// (for --provider generic; one-shot commands such as `aws sso login`)
+        #[arg(long, value_name = "BOOL")]
+        keep_shell: Option<bool>,
 
         /// Existing SSH connection name or UUID to use as a jump host
         /// (sets jump_host_id for SSH/RDP/VNC/SPICE/SFTP connections)
@@ -739,9 +762,13 @@ pub enum Commands {
         #[arg(required_unless_present = "group")]
         name: Option<String>,
         /// Test the connections of this group, chosen as `list --group`
-        /// chooses them (the group's own connections, not its sub-groups')
+        /// chooses them (the group's own connections; add --recursive for
+        /// its sub-groups' too)
         #[arg(short, long, conflicts_with = "name")]
         group: Option<String>,
+        /// With --group, also test the connections of every sub-group
+        #[arg(short, long, requires = "group")]
+        recursive: bool,
 
         /// Connection timeout in seconds
         #[arg(short, long, default_value = "10")]
@@ -813,8 +840,9 @@ pub enum Commands {
         #[arg(long)]
         baud_rate: Option<u32>,
 
-        /// Custom icon (emoji/unicode or GTK icon name, e.g. "🏢",
-        /// "starred-symbolic")
+        /// Custom icon: an emoji ("🏢"), an icon theme name
+        /// ("starred-symbolic") or a bundled Font Awesome brand
+        /// ("fa-brands-ubuntu-symbolic", fa-brands-NAME-symbolic)
         #[arg(long)]
         icon: Option<String>,
 
@@ -903,6 +931,11 @@ pub enum Commands {
         /// Generic command template (for --provider generic)
         #[arg(long, value_name = "COMMAND")]
         custom_command: Option<String>,
+
+        /// Keep a local shell open after the generic command finishes
+        /// (for --provider generic; one-shot commands such as `aws sso login`)
+        #[arg(long, value_name = "BOOL")]
+        keep_shell: Option<bool>,
 
         /// Existing SSH connection name or UUID to use as a jump host
         /// (sets jump_host_id for SSH/RDP/VNC/SPICE/SFTP connections)
@@ -1490,6 +1523,50 @@ pub enum Commands {
         /// jump host (StrictHostKeyChecking=accept-new); a changed key is still refused
         #[arg(long)]
         accept_new_host_keys: bool,
+
+        /// `json` prints one JSON document with each host's exit code, stdout,
+        /// stderr and timed_out instead of the output lines; the default prints
+        /// the lines (`table` is the same)
+        #[arg(short, long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+
+    /// Run one command on one SSH connection, without a script file. It is
+    /// `run-script` for a one-line script: the same host key rules, `--yes`
+    /// and saved-password handling.
+    #[command(about = "Run one command on one SSH connection (non-interactive)")]
+    RunCommand {
+        /// Connection name or UUID to run on
+        #[arg(value_name = "NAME|UUID")]
+        name: String,
+
+        /// The command, after `--`; the words are joined with spaces and run by
+        /// bash on the host, so quote what the host's shell must see as one word
+        #[arg(
+            last = true,
+            required = true,
+            value_name = "COMMAND",
+            allow_hyphen_values = true
+        )]
+        command: Vec<String>,
+
+        /// Time limit, in seconds
+        #[arg(long, default_value_t = rustconn_core::remote_script::DEFAULT_HOST_TIMEOUT.as_secs())]
+        timeout: u64,
+
+        /// Do not ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+
+        /// Record a host key seen for the first time, on the target and on every
+        /// jump host (StrictHostKeyChecking=accept-new); a changed key is still refused
+        #[arg(long)]
+        accept_new_host_keys: bool,
+
+        /// `json` prints one JSON document with the exit code, stdout, stderr and
+        /// timed_out instead of the output lines (the same document as run-script)
+        #[arg(short, long, value_enum)]
+        format: Option<OutputFormat>,
     },
 
     /// Manage connection clusters
@@ -1992,8 +2069,9 @@ pub enum GroupCommands {
         #[arg(short, long)]
         description: Option<String>,
 
-        /// Custom icon (emoji/unicode or GTK icon name, e.g. "🏢",
-        /// "starred-symbolic")
+        /// Custom icon: an emoji ("🏢"), an icon theme name
+        /// ("starred-symbolic") or a bundled Font Awesome brand
+        /// ("fa-brands-ubuntu-symbolic", fa-brands-NAME-symbolic)
         #[arg(long)]
         icon: Option<String>,
 
@@ -2065,7 +2143,8 @@ pub enum GroupCommands {
         #[arg(long)]
         description: Option<String>,
 
-        /// Custom icon (emoji or GTK icon name)
+        /// Custom icon: an emoji, an icon theme name or a bundled Font
+        /// Awesome brand (fa-brands-NAME-symbolic); an empty value clears it
         #[arg(long)]
         icon: Option<String>,
 
@@ -2547,14 +2626,37 @@ pub enum DynamicFolderCommands {
     },
 
     /// Set (create or update) a dynamic folder on a group
-    #[command(about = "Configure a dynamic folder script on a group")]
+    #[command(about = "Configure a dynamic folder script, or a Proxmox VE host, on a group")]
     Set {
         /// Group name or ID
         name: String,
 
         /// Shell script to execute (run via sh -c)
-        #[arg(short, long)]
-        script: String,
+        #[arg(short, long, required_unless_present = "proxmox_host")]
+        script: Option<String>,
+
+        /// List the VMs and containers of this Proxmox VE host instead of
+        /// running a script; the folder's key or password is used to log in
+        #[arg(long, conflicts_with_all = ["script", "workdir"])]
+        proxmox_host: Option<String>,
+
+        /// SSH port of the Proxmox host
+        #[arg(long, default_value = "22", requires = "proxmox_host")]
+        proxmox_port: u16,
+
+        /// SSH user on the Proxmox host: root, or a user that may use sudo
+        #[arg(long, default_value = "root", requires = "proxmox_host")]
+        proxmox_user: String,
+
+        /// Do not open VMs over SSH through the Proxmox host; try them only
+        /// directly from this computer
+        #[arg(long, requires = "proxmox_host")]
+        proxmox_no_jump: bool,
+
+        /// Do not fall back to a VM's serial console (qm terminal) when it
+        /// has no SSH route
+        #[arg(long, requires = "proxmox_host")]
+        proxmox_no_serial: bool,
 
         /// Working directory for the script
         #[arg(short, long)]

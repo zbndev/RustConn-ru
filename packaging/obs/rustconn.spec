@@ -6,7 +6,7 @@
 #
 
 Name:           rustconn
-Version:        0.28.0
+Version:        0.29.0
 Release:        0
 # rpmlint caps Summary at 79 characters (summary-too-long, badness 200); the
 # protocol list belongs in %%description, which has room for all of it. Kept in
@@ -401,6 +401,79 @@ done
 %{_datadir}/icons/hicolor/*/apps/io.github.zbndev.RustConnRu.*
 
 %changelog
+* Mon Dec 21 2026 Anton Isaiev <totoshko88@gmail.com> - 0.29.0-0
+- Version bump to 0.29.0
+- Added: Proxmox VE dynamic folders list cluster nodes, VMs and containers over SSH; a refresh keeps the connections current
+- Added: connections and groups can keep passwords in a second Bitwarden account, KeePass database or any other named backend
+- Added: a connection can read its password from an existing vault entry instead of a RustConn-managed copy; New Connection from Vault Entry fills name, host and protocol from the chosen entry
+- Added: the sidebar key button shows the vault state with an icon and colour; a locked vault can be unlocked from a connection dialog
+- Added: Keep Shell Open runs a Custom Command in a local shell that stays open after the command finishes
+- Added: New Connection has a search field, Cloud and Infrastructure columns, and 18 new built-in Custom Command templates
+- Fixed: password moves across backends refuse an occupied destination before writing and preserve a shared source; group renames and Trash use each entry's own store
+- Fixed: Custom Command with Keep Shell Open no longer passes RUSTCONN_PASSWORD to the interactive shell
+- Changed: Welcome shows one row for vertical and horizontal splits again
+- Changed: Tunnel Through SSH selector in the Web connection editor uses a native adw::ComboRow (no more character-by-character wrapping)
+- Dependencies: tokio 1.55.0, ordered-stream 0.2.1
+* Sun Dec 20 2026 Anton Isaiev <totoshko88@gmail.com> - 0.28.3-0
+- Version bump to 0.28.3
+- Added: the terminal menu has Copy as HTML, which copies the selection with its colours and styles as HTML together with the plain text (issue #598, @yodatak)
+- Added: the connection editor says under Password Source whether a password is saved in the system keyring, without reading it (PR #596, @giuliolibrando)
+- Added: rustconn-cli run-script --format json prints each host's exit code, stdout, stderr and timed_out as one JSON document; the text output is unchanged
+- Added: rustconn-cli run-command runs one command on one SSH connection with run-script's host key, --yes and saved password rules
+- Added: rustconn-cli --detailed-exit-codes exits 3 for a connection not found, 4 for a refusal and 5 for a command that ran and failed; the default exit codes are unchanged
+- Fixed: a monitoring host or user name that starts with a dash is no longer read as an ssh option (PR #595, @giuliolibrando)
+- Changed: the monitoring SSH runner is shared (PR #595, @giuliolibrando); the JSON schema of rustconn-cli list and show is documented and tested; the JSON of list, show, test and monitor is built apart from printing it (from PR #599, @giuliolibrando)
+- Dependencies: libc 0.2.191 -> 0.2.192, zbus and zbus_macros 6.7.0 -> 6.8.0; zoter 0.3.0 is new in the tree; no advisories reported by the audit
+
+* Sun Dec 20 2026 Anton Isaiev <totoshko88@gmail.com> - 0.28.2-0
+- Version bump to 0.28.2
+- Added: Settings, Interface, Window, Tab Title shows the parent folder, the full folder path or the host name with the connection name in tab titles, for every protocol, split views, detached and cluster windows; a Rename Tab label is kept when the connection is renamed (issue #597, @mahescho)
+- Fixed: Inject Password at Escalation Prompts answers sudo-rs, the default sudo from Ubuntu 25.10 ([sudo: authenticate] Password:), and the sudo-rs su ([su: authenticate] Password:), translated prompts and the full-width colon of Chinese included
+- Fixed: New Connection keeps its protocol groups in a 4x1 or 2x2 grid, and a long word in a group no longer cuts off the right-hand group (PR #580, @giuliolibrando)
+- Fixed: a connection's own Local Variables apply in its host, username and other fields for SSH, Telnet, WinRM, RDP, VNC, SPICE and the Web SOCKS proxy, and @ask: answers reach those fields, Expect responses and a Custom Command (PR #585, @giuliolibrando)
+- Fixed: a host or user name that starts with a dash is refused before ssh, Telnet, WinRM, MOSH, a VNC viewer, mc, rustconn-cli connect or rustconn-cli sftp starts, so it cannot be read as an option; ssh -G gets the host after --
+- Fixed: Command finished in the Activity Monitor can be set up: a Server Setup row and a toast offer lines for ~/.bashrc or ~/.zshrc on the server that send VTE's OSC 666 sequence, which the documentation now names instead of OSC 133
+- Fixed: SSH tunnels through a slow jump host no longer fail after 10 seconds with not ready after 40 attempts; a tunnel whose ssh is still running is waited for up to 30 seconds, and a dead jump host is still reported after about 8 seconds
+- Changed: Execute Snippet defaults to Ctrl+Shift+Z (was Ctrl+Alt+E, a key of Emacs and other terminal programs); a key changed in Settings is kept
+- Improved: a VNC tab that is not visible checks its connection about every quarter second instead of every 16 ms
+- Dependencies: patch updates: ironrdp-mstsgu 0.1.1 → 0.1.2, ironrdp-tls 0.3.1 → 0.3.2, notify 9.0.0 → 9.0.1, openssl 0.10.82 → 0.10.83, openssl-sys 0.9.118 → 0.9.119, smallvec 1.16.6 → 1.16.7; the Flatpak copy of cargo-sources.json is regenerated
+* Fri Dec 18 2026 Anton Isaiev <totoshko88@gmail.com> - 0.28.1-0
+- Version bump to 0.28.1
+- Added: Ásbrú-CM import brings the saved passwords along, decrypted, into the secret backend; on macOS the Ásbrú config is also looked up in ~/.config/asbru and ~/.config/pac (PR #560, @giuliolibrando)
+- Added: an SFTP Client row in Settings, Connection, Core Clients shows which app Open SFTP starts, or says to install FileZilla (PR #574, @giuliolibrando)
+- Added: rustconn-cli list --group and test --group take --recursive (-r) to cover the connections of every sub-group too
+- Added: rustconn-cli import stores the passwords an imported file carries in the secret backend, as the GUI import does, and the summary and --dry-run count them
+- Added: Ctrl+D closes the tab of an ended or failed session, the way Q on the Session disconnected banner does, in tabs, split panes, detached and cluster windows; a running session still gets the key, and a Ctrl+D held while the shell exits does not close the tab (issue #584, @KFERMercer)
+- Changed: the Flatpak ships picocom 2024-07 (was 3.1); the Flatpak manifests in packaging/flatpak now match the Flathub manifest
+- Changed: the Flatpak bundles FreeRDP 3.35.0 (was 3.34.2)
+- Changed: the sidebar reloads faster when there are no Smart Folders
+- Changed: terminal zoom works with Cmd on macOS as well as Ctrl, and Ctrl+* resets the zoom like Ctrl+0 (PR #569, @giuliolibrando)
+- Changed: the sidebar notes badge is a document icon instead of a pencil (issue #572, @giuliolibrando)
+- Changed: Shift+Insert pastes the clipboard in the terminal through the safe-paste confirmation, and Ctrl+Shift+C and Ctrl+Shift+V act on a focused text field instead of the terminal behind it (PR #567, @giuliolibrando)
+- Changed: rustconn-cli --icon is checked like the GUI's Icon field, and a Font Awesome name the GUI does not bundle gets a warning
+- Changed: the strings new in this release are translated in every catalogue, machine-written outside Ukrainian
+- Changed: the terminal font is picked with the GTK font button from the installed monospaced fonts instead of typed (PR #581, @giuliolibrando)
+- Fixed: no RDP auto-reconnect or FreeRDP fallback, and no disconnected-tab handling for RDP and VNC sessions, while RustConn quits
+- Fixed: a VNC or RDP tab whose connection failed gets the red offline mark, and a session that ends in a tab out of sight sets the tab's attention state
+- Fixed: Escape closes the Execute Snippet picker (issue #537)
+- Fixed: connections imported from Ásbrú-CM no longer all show the notes badge; Ásbrú's generated first description line is dropped (PR #571, @giuliolibrando)
+- Fixed: the Welcome page buttons no longer stack on top of the lists below with GTK 4.14 on Ubuntu 24.04 (PR #575, @giuliolibrando)
+- Fixed: the Welcome page Keyboard Shortcuts list shows the keys (PR #577, @giuliolibrando)
+- Fixed: the connection editor has no duplicate close button, and the Network Mode choice reads Inherit instead of a cut-off label (PR #578, @giuliolibrando)
+- Fixed: VNC requests the whole screen again after a resize or a Fit-window request the server ignores, at most every half second, so UltraVNC no longer stays blank (PR #566, @asgitcode-tech)
+- Fixed: Open SFTP on Linux starts the system's default SFTP app, falls back to FileZilla, Dolphin, Nautilus, Caja, Nemo or Thunar, and says so when none is available (PR #573, @giuliolibrando)
+- Fixed: testing a connection through a jump host no longer fails for RDP, HTTP and WinRM targets
+- Fixed: a jump host whose host key is not accepted yet is reported as such instead of as needing an interactive login
+- Fixed: rustconn-cli tables end with a newline
+- Fixed: Settings, Connection, Global Jump Host is a combo row like the other choices (PR #583, @giuliolibrando)
+- Fixed: the Welcome page columns no longer light up under the pointer (PR #579, @giuliolibrando)
+- Fixed: the New Connection cards line up in rows, and the page fits narrow windows (PR #580, @giuliolibrando)
+- Fixed: the embedded RDP and VNC clients show a green check in Core Clients instead of an accent dot that read as an error (PR #582, @giuliolibrando)
+- Fixed: a Web connection tunnelled through a password SSH host no longer fails on its first open; the saved password is looked up for the SOCKS tunnel
+- Fixed: VNC through an SSH tunnel no longer trips TigerVNC's Too many security failures, because the tunnel is checked without connecting through it
+- Fixed: no VNC connection is unencrypted warning for a VNC session that runs through an SSH tunnel
+- Dependencies: blowfish 0.10, new, for the Ásbrú-CM password import
+- Dependencies: patch and minor updates: block-buffer 0.12.3, cc 1.15.0, field-offset 0.3.7, kurbo 0.13.2, muda 0.22.3, toml_edit 0.25.22, zbus and zbus_macros 6.7.0, zip 9.10.0 and lzma-rust2 0.25.0 → 0.26.1, one copy shared with zip; zocket 0.2.1 is new in the tree; the Flatpak copy of cargo-sources.json is regenerated
 * Thu Dec 17 2026 Anton Isaiev <totoshko88@gmail.com> - 0.28.0-0
 - Version bump to 0.28.0
 - Added: an icon picker for the Icon fields of connections, groups, templates, Smart Folders, the wizard and Batch Edit (PR #538, @giuliolibrando)

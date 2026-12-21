@@ -821,12 +821,17 @@ impl MainWindow {
         // action button opens Settings, where the user picks a working backend
         // in the Secrets section (#201).
         let secret_banner = crate::toast::plain_banner("");
+        //
+        // The button activates the banner's own action, which the verdict sets:
+        // `win.settings` for a fault, `win.open-keepass` (the unlock dialog while
+        // the backend is locked) for the manual-unlock reminder. Only the first
+        // is dismissed on click; the second goes away when the unlock re-checks.
         secret_banner.set_button_label(Some(&crate::i18n::i18n("Open Settings")));
+        secret_banner.set_action_name(Some("win.settings"));
         secret_banner.connect_button_clicked(|banner| {
-            // The banner lives inside the window that owns the `win.settings`
-            // action; activating it from the banner opens Settings → Secrets.
-            let _ = gtk4::prelude::WidgetExt::activate_action(banner, "win.settings", None);
-            banner.set_revealed(false);
+            if banner.action_name().as_deref() == Some("win.settings") {
+                banner.set_revealed(false);
+            }
         });
         toolbar_view.add_top_bar(&secret_banner);
 
@@ -1303,6 +1308,36 @@ impl MainWindow {
                     state_ref
                         .get_connection(connection_id)
                         .map(|c| c.name.clone())
+                });
+
+            // The tab title format (issue #597): the setting, the folders the
+            // connection sits in and its resolved host. Read on every retitle,
+            // so a changed setting or a renamed folder shows at the next one
+            // (`detach_actions::retitle_open_tabs`); the host is only taken at
+            // a session's first title and after an in-place reconnect, which
+            // store it on the session (`TerminalSession::title_host`). A state
+            // held for writing answers `None`, and the tab keeps its label
+            // until then.
+            let state_weak = Rc::downgrade(&main_window.state);
+            main_window
+                .terminal_notebook
+                .set_tab_title_context_provider(move |connection_id| {
+                    let state = state_weak.upgrade()?;
+                    let Ok(state_ref) = state.try_borrow() else {
+                        tracing::debug!("tab title: state busy, label kept");
+                        return None;
+                    };
+                    let connection = state_ref.get_connection(connection_id)?;
+                    // ponytail: clones the group list per retitle, fine for a
+                    // few hundred folders; pass a borrowed slice if it grows.
+                    let groups = state_ref.list_groups_owned();
+                    let host = protocols::tab_title_host(&state_ref, connection);
+                    Some(rustconn_core::tab_title::TabTitleContext::for_connection(
+                        state_ref.settings().ui.tab_title_format,
+                        connection.group_id,
+                        &groups,
+                        Some(&host),
+                    ))
                 });
         }
 

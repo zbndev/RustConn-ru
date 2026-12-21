@@ -1,6 +1,7 @@
 //! Command handler modules for the CLI.
 
 mod add;
+mod backend_profile;
 mod bulk_add;
 mod cloud_sync;
 mod cluster;
@@ -63,12 +64,14 @@ pub fn dispatch(
             format,
             protocol,
             group,
+            recursive,
             tag,
         } => list::cmd_list(
             config_path,
             crate::cli::OutputFormat::effective(format),
             protocol.as_deref(),
             group.as_deref(),
+            recursive,
             tag.as_deref(),
         ),
         #[cfg(feature = "client-launch")]
@@ -107,6 +110,7 @@ pub fn dispatch(
             boundary_target,
             boundary_addr,
             custom_command,
+            keep_shell,
             jump_host,
             fallback_jump_host,
             keep_alive_interval,
@@ -257,6 +261,7 @@ pub fn dispatch(
                     boundary_target: boundary_target.as_deref(),
                     boundary_addr: boundary_addr.as_deref(),
                     custom_command: custom_command.as_deref(),
+                    keep_shell,
                     jump_host: jump_host.as_deref(),
                     fallback_jump_hosts: &fallback_jump_host,
                     keep_alive_interval,
@@ -409,12 +414,13 @@ pub fn dispatch(
         Commands::Test {
             name,
             group,
+            recursive,
             timeout,
             format,
         } => {
             // clap requires exactly one of the two.
             let target = match (name.as_deref(), group.as_deref()) {
-                (_, Some(group)) => test::Target::Group(group),
+                (_, Some(group)) => test::Target::Group { group, recursive },
                 (Some(name), None) => test::Target::Name(name),
                 (None, None) => {
                     return Err(CliError::Config(
@@ -466,6 +472,7 @@ pub fn dispatch(
             boundary_target,
             boundary_addr,
             custom_command,
+            keep_shell,
             jump_host,
             fallback_jump_host,
             clear_fallback_jump_hosts,
@@ -609,6 +616,7 @@ pub fn dispatch(
                 boundary_target: boundary_target.as_deref(),
                 boundary_addr: boundary_addr.as_deref(),
                 custom_command: custom_command.as_deref(),
+                keep_shell,
                 jump_host: jump_host.as_deref(),
                 fallback_jump_hosts: &fallback_jump_host,
                 clear_fallback_jump_hosts,
@@ -749,10 +757,11 @@ pub fn dispatch(
             yes,
             same_password,
             accept_new_host_keys,
+            format,
         } => run_script::cmd_run_script(
             config_path,
             &run_script::RunScriptParams {
-                script: &script,
+                script: run_script::ScriptSource::File(&script),
                 connections: &connections,
                 groups: &groups,
                 parallel,
@@ -765,6 +774,33 @@ pub fn dispatch(
                 } else {
                     rustconn_core::ssh_tunnel::HopHostKeys::KnownOnly
                 },
+                output: run_script::run_output(format, run_script::ScriptSource::File(&script))?,
+            },
+        ),
+        Commands::RunCommand {
+            name,
+            command,
+            timeout,
+            yes,
+            accept_new_host_keys,
+            format,
+        } => run_script::cmd_run_script(
+            config_path,
+            &run_script::RunScriptParams {
+                script: run_script::ScriptSource::Command(&command.join(" ")),
+                connections: std::slice::from_ref(&name),
+                groups: &[],
+                parallel: 1,
+                timeout_secs: timeout,
+                assume_yes: yes,
+                quiet,
+                same_password: false,
+                host_keys: if accept_new_host_keys {
+                    rustconn_core::ssh_tunnel::HopHostKeys::AcceptNew
+                } else {
+                    rustconn_core::ssh_tunnel::HopHostKeys::KnownOnly
+                },
+                output: run_script::run_output(format, run_script::ScriptSource::Command(""))?,
             },
         ),
         Commands::Duplicate {

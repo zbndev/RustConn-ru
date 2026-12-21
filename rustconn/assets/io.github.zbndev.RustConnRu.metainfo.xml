@@ -116,6 +116,101 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.29.0" date="2026-12-21">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.29.0</url>
+      <description>
+        <p>Version 0.29.0 - Proxmox VE dynamic folders, multiple credential backends, vault entry linking, and vault state visibility:</p>
+        <ul>
+          <li>Dynamic folders can list a Proxmox VE cluster: nodes, VMs and containers appear as connections and stay up to date after a refresh.</li>
+          <li>A connection or group can keep its passwords in a second Bitwarden account, a KeePass database, or any other configured backend.</li>
+          <li>A connection can read its password from an existing entry in the vault instead of a RustConn-managed copy.</li>
+          <li>New Connection from Vault Entry opens the editor with the name, host and protocol filled from a chosen vault entry.</li>
+          <li>The sidebar key button shows the vault state with an icon and colour; a locked vault can be unlocked from a connection dialog.</li>
+          <li>Keep Shell Open runs a Custom Command in a local shell that stays open after the command finishes.</li>
+          <li>New Connection has a search field and an updated layout with Cloud and Infrastructure columns.</li>
+          <li>18 new built-in Custom Command templates: AWS SSO Login, gcloud Login, Azure Login, Docker Compose, PostgreSQL, MySQL, Redis, MongoDB, and more.</li>
+          <li>Password moves across backends refuse an occupied destination before writing and preserve a shared source.</li>
+          <li>Dependencies: tokio 1.55.0, ordered-stream 0.2.1.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.28.3" date="2026-12-20">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.28.3</url>
+      <description>
+        <p>Version 0.28.3 - Copy as HTML, a saved-password hint in the connection editor, and command-line improvements for scripts and wrappers:</p>
+        <ul>
+          <li>The terminal menu has Copy as HTML, which keeps the colours and styles of the selection (requested by yodatak).</li>
+          <li>The connection editor says whether a password is saved in the system keyring (contributed by giuliolibrando).</li>
+          <li>A monitoring host name that starts with a dash is no longer read as an ssh option (contributed by giuliolibrando).</li>
+          <li>rustconn-cli run-script --format json reports each host's exit code, output and timeout.</li>
+          <li>rustconn-cli run-command runs one command on one SSH connection.</li>
+          <li>rustconn-cli --detailed-exit-codes tells not found, refused and failed apart.</li>
+          <li>The JSON of rustconn-cli list and show is documented as a stable schema.</li>
+          <li>Dependencies: zbus 6.8.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.28.2" date="2026-12-20">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.28.2</url>
+      <description>
+        <p>Version 0.28.2 - folder or host in tab titles, sudo-rs password prompts, connection variables in host and user fields, and SSH tunnel fixes:</p>
+        <ul>
+          <li>Tab titles can show the parent folder, the folder path or the host with the connection name (requested by mahescho).</li>
+          <li>The password is injected at sudo-rs and sudo-rs su prompts, translated ones included.</li>
+          <li>New Connection keeps its protocol groups in a 4x1 or 2x2 grid (contributed by giuliolibrando).</li>
+          <li>A connection's own variables work in its host, username and other fields (contributed by giuliolibrando).</li>
+          <li>A host or user name that starts with a dash is refused instead of read as an option.</li>
+          <li>Command finished in the Activity Monitor works, with shell lines to copy to the server.</li>
+          <li>SSH tunnels through a slow jump host are given 30 seconds instead of 10.</li>
+          <li>Execute Snippet defaults to Ctrl+Shift+Z instead of Ctrl+Alt+E.</li>
+          <li>A VNC tab that is not visible wakes up less often.</li>
+          <li>Patch dependency updates, among them openssl 0.10.83 and notify 9.0.1.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.28.1" date="2026-12-18">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.28.1</url>
+      <description>
+        <p>Version 0.28.1 - Ásbrú-CM password import, Ctrl+D to close ended tabs, Welcome page and Settings polish, and VNC and SSH tunnel fixes:</p>
+        <ul>
+          <li>Ásbrú-CM import brings the saved passwords along into the secret backend (contributed by giuliolibrando).</li>
+          <li>Settings shows which app Open SFTP starts in a new SFTP Client row (contributed by giuliolibrando).</li>
+          <li>rustconn-cli list --group and test --group take --recursive to cover sub-groups too.</li>
+          <li>rustconn-cli import stores the passwords an imported file carries, as the GUI import does.</li>
+          <li>Ctrl+D closes the tab of an ended or failed session, while a running session still gets the key (reported by KFERMercer).</li>
+          <li>The Flatpak ships picocom 2024-07, and all Flatpak manifests now match.</li>
+          <li>The Flatpak bundles FreeRDP 3.35.0.</li>
+          <li>The sidebar reloads faster when there are no Smart Folders.</li>
+          <li>Terminal zoom works with Cmd on macOS, and Ctrl+* resets the zoom (contributed by giuliolibrando).</li>
+          <li>The sidebar notes badge is a document icon instead of a pencil (reported by giuliolibrando).</li>
+          <li>Shift+Insert pastes the clipboard in the terminal with the safe-paste confirmation (contributed by giuliolibrando).</li>
+          <li>rustconn-cli checks the --icon value like the GUI's Icon field.</li>
+          <li>The strings new in this release are translated in every language.</li>
+          <li>The terminal font is picked from the installed monospaced fonts (contributed by giuliolibrando).</li>
+          <li>Quitting RustConn no longer starts an RDP reconnect.</li>
+          <li>A failed VNC or RDP tab gets the offline mark, and an ended tab out of sight is highlighted.</li>
+          <li>Escape closes the Execute Snippet picker.</li>
+          <li>Connections imported from Ásbrú-CM no longer all show the notes badge (contributed by giuliolibrando).</li>
+          <li>The Welcome page buttons no longer stack on top of the lists on Ubuntu 24.04 (contributed by giuliolibrando).</li>
+          <li>The Welcome page Keyboard Shortcuts list shows the keys (contributed by giuliolibrando).</li>
+          <li>The connection editor has no duplicate close button, and the Network Mode choice fits (contributed by giuliolibrando).</li>
+          <li>VNC repaints the whole screen after a resize, so UltraVNC no longer stays blank (contributed by asgitcode-tech).</li>
+          <li>Open SFTP on Linux starts the system's default SFTP app or a known client (contributed by giuliolibrando).</li>
+          <li>Testing a connection through a jump host works for RDP, HTTP and WinRM targets.</li>
+          <li>A jump host whose host key is not accepted yet is reported as such.</li>
+          <li>rustconn-cli tables end with a newline.</li>
+          <li>The Global Jump Host setting looks like the other choices in Settings (contributed by giuliolibrando).</li>
+          <li>The Welcome page columns no longer light up under the pointer (contributed by giuliolibrando).</li>
+          <li>The New Connection cards line up, and the page fits narrow windows (contributed by giuliolibrando).</li>
+          <li>The embedded RDP and VNC clients no longer look like an error in Core Clients (contributed by giuliolibrando).</li>
+          <li>A Web connection tunnelled through a password SSH host works on its first open.</li>
+          <li>VNC through an SSH tunnel no longer trips TigerVNC's "Too many security failures".</li>
+          <li>A VNC session through an SSH tunnel no longer logs an unencrypted-connection warning.</li>
+          <li>New blowfish dependency for the Ásbrú-CM password import.</li>
+          <li>Patch and minor dependency updates, among them zbus 6.7.0, zip 9.10.0 and lzma-rust2 0.26.1.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.28.0" date="2026-12-17">
       <url>https://github.com/totoshko88/RustConn/releases/tag/v0.28.0</url>
       <description>

@@ -1,6 +1,6 @@
 # RustConnRu CLI Reference
 
-**Version 0.28.0** | Command-line interface for RustConnRu connection management
+**Version 0.29.0** | Command-line interface for RustConnRu connection management
 
 The `rustconn-cli` binary provides headless connection management from the terminal. It shares the same configuration files as the GUI (`~/.config/rustconn/`), so changes made in either tool are immediately visible to the other. The default build is the minimal headless path; desktop/client-launch and secret-management commands are enabled with optional features.
 
@@ -113,6 +113,28 @@ When stdout is not a terminal (piped or redirected) **and no `--format` was give
 
 Commands supporting `--format`: `list`, `show`, `test`, `report`, `stats`, `group list`, `group show`, `snippet list`, `template list`, `cluster list`, `var list`, `smart-folder list`, `dynamic-folder list`, `recording list`, `sync list`, `history list`, `tag list`, `monitor metrics`. (`export` and `import` take `--format` too, but there it names the file format.)
 
+### JSON schema of `list` and `show`
+
+The JSON of `list` and `show` is a stable interface for scripts and wrappers: a key is never renamed or given another type within a release series, and a new key can be added (ignore keys you do not know). Key order is not significant. A key's meaning is checked by tests in `rustconn-cli`.
+
+`list --format json` prints an array of objects, `[]` when nothing matches:
+
+| Key | Type | Present |
+|-----|------|---------|
+| `id` | string (UUID) | always |
+| `name`, `host`, `protocol` | string | always (`protocol` is lower case: `ssh`, `rdp`, `vnc`, `spice`, `telnet`, ...) |
+| `port` | number or `null` | always (`null` for a connection without a port of its own, such as Zero Trust) |
+| `username`, `description`, `group_id`, `icon`, `last_connected` (RFC 3339) | string | only when set |
+| `tags` | array of strings | only when not empty |
+| `auth_method` | string: `password`, `publickey`, `keyboard-interactive`, `agent`, `security-key` | SSH connections |
+| `device`, `baud_rate` | string | Serial connections |
+
+`show <name> --format json` prints one object. These keys are always present, with `null` for a value that is not set: `id`, `name`, `host`, `port`, `protocol`, `username`, `description`, `group_id`, `group_name`, `tags` (array), `icon`, `is_pinned`, `created_at`, `updated_at`, `last_connected`, `password_source` (the kind only, such as `Vault` or `Prompt`), `kdbx_path`, `secret_backend` (`{"id", "name"}` of the credential backend the connection chose with **Use a Different Backend**, `null` for the default backend), `vault_entry` (`{"id", "name"}` of the vault entry it reads its password from, `null` when it keeps its own), `domain`, `window_mode`, `skip_port_check`, `offer_as_jump_host`, `session_recording_enabled`, `is_dynamic`, `protocol_config`. Further keys depend on the protocol and appear only when they apply (for SSH `auth_method`, `key_path`, `proxy_jump`, `jump_host`, `ssh_agent_socket`, `port_forwards`, `mptcp`; `fallback_jump_hosts` for any protocol). The document never holds a password, a passphrase or a token.
+
+`list --format json` does not carry `secret_backend` or `vault_entry`.
+
+`test --format json` and `monitor metrics --format json` print their own documents; the `details` object of `test` is an unordered map of strings.
+
 ---
 
 ## Exit Codes
@@ -123,6 +145,18 @@ Commands supporting `--format`: `list`, `show`, `test`, `report`, `stats`, `grou
 | `1` | General error (configuration, validation, I/O, export, import) |
 | `2` | Connection failure (test failed, connection not found, connection error, nothing to test in `test --group`) |
 
+### Detailed exit codes
+
+By default nothing about the codes above changes. With the global flag `--detailed-exit-codes` (or the environment variable `RUSTCONN_DETAILED_EXIT_CODES` set to `1`, `true`, `yes` or `on`; `0`, `false`, `no` and `off` leave it off) three cases that share `1` or `2` get codes of their own, so a wrapper can tell them apart:
+
+| Code | With `--detailed-exit-codes` | Without it |
+|------|------------------------------|------------|
+| `3` | A connection asked for by name or ID does not exist | `2` |
+| `4` | RustConn refused to start the command: `run-script` (and `run-command`) without `--yes` and without a terminal to ask on, or a connection whose host or user name starts with a dash (`connect`, `sftp`, `run-script`, `run-command`) | `1` for the missing `--yes`, `2` for the dash |
+| `5` | The script or command ran and failed: a non-zero exit status, a failed script step or the time limit, on every host that failed. A failure to reach a host (connection failed, client not started, host left out) stays `2` | `2` |
+
+`0`, `1` and every other `2` are the same in both modes: a usage error, a configuration or I/O error, a failed `test`, an unreachable host. A group that does not exist is still `1`, not `3`. `run-script` and `run-command` exit `5` only when no failed host was unreachable; with a mix of both it exits `2`.
+
 ---
 
 ## Commands Reference
@@ -130,7 +164,7 @@ Commands supporting `--format`: `list`, `show`, `test`, `report`, `stats`, `grou
 ### list — List connections
 
 ```bash
-rustconn-cli list [-f table|json|csv] [-p protocol] [-g group] [-t tag]
+rustconn-cli list [-f table|json|csv] [-p protocol] [-g group [-r]] [-t tag]
 ```
 
 ```bash
@@ -138,7 +172,8 @@ rustconn-cli list                                    # All connections (table)
 rustconn-cli list --format json                      # JSON output
 rustconn-cli list --format csv                       # CSV output
 rustconn-cli list --protocol ssh                     # Filter by protocol
-rustconn-cli list --group "Production"               # Filter by group name
+rustconn-cli list --group "Production"               # Filter by group name (its own connections)
+rustconn-cli list --group "Production" --recursive   # ... and those of its sub-groups
 rustconn-cli list --tag "web"                        # Filter by tag
 rustconn-cli list --group "Production" --tag "web"   # Combine filters
 ```
@@ -165,7 +200,7 @@ Options:
 | `--auth-method` | — | SSH auth: `password`, `publickey`, `keyboard-interactive`, `agent`, `security-key` |
 | `--device` | — | Serial device path (alias for `--host` with serial protocol) |
 | `--baud-rate` | — | Serial baud rate (default: 115200) |
-| `--icon` | — | Custom icon (emoji or GTK icon name, e.g. `"🏢"`, `"starred-symbolic"`). Stored as given, including an emoji's variation selector U+FE0F, which asks for the colour form (`"☸️"`) |
+| `--icon` | — | Custom icon: an emoji (`"🏢"`), an icon theme name (`"starred-symbolic"`) or one of the Font Awesome brand icons the GUI bundles, `fa-brands-<name>-symbolic` (`"fa-brands-ubuntu-symbolic"`, `"fa-brands-windows-symbolic"`). A value that is neither an emoji nor an icon name is refused, as in the GUI's Icon field; an `fa-…` name that is not bundled is stored with a warning, because the GUI would show no icon. Stored as given, including an emoji's variation selector U+FE0F, which asks for the colour form (`"☸️"`) |
 | `--ssh-agent-socket` | — | Custom SSH agent socket path |
 | `--kdbx-path` | — | KeePass database (`.kdbx`) for this connection's password, instead of its group's or the global one. Sets the password source to `Vault`; with `--password-stdin` the password is stored there. Local-only, never synced |
 | `--jump-host` | — | SSH jump host (connection name or UUID, for SSH/SFTP/RDP/VNC/SPICE) |
@@ -409,6 +444,7 @@ Zero Trust provider flags:
 | `--hoop-gateway-url` | `hoop_dev` | Hoop.dev gateway URL |
 | `--hoop-grpc-url` | `hoop_dev` | Hoop.dev gRPC URL |
 | `--custom-command` | `generic` | Command template with `{host}`, `{user}`, `{port}` placeholders |
+| `--keep-shell` | `generic` | `true` keeps a local shell open after the command ends; `false` (default) closes the tab with it |
 
 #### Setting a password without an interactive prompt
 
@@ -712,15 +748,62 @@ rustconn-cli run-script ./check.sh --on private-vm --yes --accept-new-host-keys 
 | `--yes`, `-y` | — | Skip the confirmation; required when stdin is not a terminal |
 | `--same-password` | — | Ask once and use that password for every connection set to ask at connect. An answer belongs to the connection, so a host that is also another host's jump host uses it there too; a jump host that is not itself a target is asked on its own |
 | `--accept-new-host-keys` | — | Record a host key seen for the first time instead of refusing it (`StrictHostKeyChecking=accept-new`), on the target and on every jump host RustConn routes through its own `ProxyCommand` or WinRM tunnel. A changed key is still refused. Off by default |
+| `--format`, `-f` | text | `json` prints one JSON document at the end, in place of the hosts' output lines (below). `table` is the default text output; `csv` is refused |
+
+**`--format json`.** The hosts' output lines are not printed; one document goes to stdout when every host has finished (progress, warnings and the closing count still go to stderr, and `--quiet` still silences them). The text output and the exit status are the same as without `--format`. Shape:
+
+```json
+{
+  "hosts": [
+    {
+      "name": "web1",
+      "outcome": "script_failed",
+      "exit_code": 3,
+      "timed_out": false,
+      "stdout": "line 1\nline 2",
+      "stderr": "boom",
+      "output_truncated": false,
+      "error": null
+    }
+  ],
+  "succeeded": 0,
+  "total": 1,
+  "left_out": 0
+}
+```
+
+`exit_code` is the script's own exit status: `0` on success, `null` when it never ran to an exit (connection failed, timed out, cancelled, not started, or killed by a signal). `outcome` is one of `succeeded`, `script_failed`, `step_failed`, `connection_failed`, `timed_out`, `cancelled`, `not_started`. `timed_out` is `true` when the host exceeded `--timeout`. `stdout` and `stderr` are the lines RustConn read joined with `\n`, control characters removed; `stderr` also holds `ssh`'s own messages, such as a refused host key. `output_truncated` is `true` when the host passed 4 MiB of output and the rest was dropped. `error` says why a host's client could not start (`null` otherwise). `total` counts the hosts left out too (`left_out`, hosts that ask for a variable at connect); they are not in `hosts`.
 
 Output is prefixed with `[connection name]`. The exit status is non-zero unless the script succeeded on every host. A `.ps1` file runs in PowerShell on WinRM connections (needs the `pywinrm` Python library); any other file runs with bash on SSH connections. A `.rsc` session script is refused: it waits for prompts and asks questions, which needs the GUI's per-host sessions; run it from **Run Local Script** instead. Saved passwords are read from the configured secret backend (the system keyring needs a build with `secret-management`), for the hosts and their jump hosts. A host whose key is not in `known_hosts` is refused (`StrictHostKeyChecking=yes`) unless `--accept-new-host-keys` is given; the refusal prints a hint naming that option. So is every jump host of an SSH host: RustConn reaches it through its own `ProxyCommand`, which refuses an unknown key too. A WinRM host is reached through an `ssh -L` tunnel to its nearest jump host, which gets `StrictHostKeyChecking=yes` as well. The jump hosts past that one go through `-J` and follow your ssh configuration, unless the tunnel sends the nearest jump host's password: then they go through RustConn's own `ProxyCommand`, which keeps that password from them and refuses an unknown key. A jump host with no key of its own still offers `~/.ssh/id_*` and the agent's keys there, unless a password is sent along the route. In the CLI, three cases go through `-J` instead and follow your ssh configuration: a chain of several jump hosts whose first one has an SSH key of its own (set on it or its group) and that sends no password and uses no PKCS#11 provider, because `-J` is the only way to carry that key past the first jump host; a jump host address RustConn cannot pass to a shell safely, that is anything but letters, digits and `.-_:@[]`, such as a comma-separated chain in a ProxyJump or SSH Proxy Jump field (the CLI then sends no password along that route); and the jump hosts past the first of a WinRM tunnel that sends no password. The GUI can put such an address into a `ProxyCommand` of its own instead; [Run Local Script](USER_GUIDE.md#run-local-script) in the user guide says when. Connections set to ask at connect are each asked once, unless `--same-password` asks a single time for all of them; an empty answer sends no password, so that host uses its keys. With no terminal they use their keys. Global variables in a host or user name (`${name}`) are filled in; one set to ask at connect (`@ask:`) leaves that host out with a warning, since run-script cannot ask for it, and that host counts as not succeeded. A secret variable is not read from the secret backend, so one whose value is not in the configuration file counts as undefined. `--quiet` leaves out the progress lines (connections left out, hosts that succeeded, the closing count) and keeps the script's own output, hosts that did not succeed, warnings and prompts.
+
+
+### run-command — Run one command on one SSH connection
+
+```bash
+rustconn-cli run-command web1 --yes -- uptime -p
+rustconn-cli run-command web1 --yes --format json -- 'df -h /; free -m'
+rustconn-cli run-command router1 --yes --accept-new-host-keys -- hostname
+```
+
+A non-interactive way for a script or a wrapper to run one command on one host, without writing a script file. It is [`run-script`](#run-script--run-a-local-script-on-ssh-or-winrm-connections) for a one-line bash script, and it takes its rules from it, not around it: the host key must already be in `known_hosts` unless `--accept-new-host-keys` is given, the same ssh options and jump hosts apply, a saved password is read from the configured secret backend and handed to `ssh` through the askpass helper exactly as `run-script` does, and without a terminal `--yes` is required (otherwise the command is refused, exit `1`, or `4` with `--detailed-exit-codes`). Only SSH connections qualify; a name that is not an SSH connection gives an error.
+
+| Argument or option | Default | Description |
+|--------------------|---------|-------------|
+| `NAME\|UUID` | required | The connection |
+| `-- COMMAND...` | required | The command; the words are joined with spaces and run by bash on the host, as `ssh host command` does, so quote what the host's shell must see as one word |
+| `--timeout` | 600 | Time limit, in seconds |
+| `--yes`, `-y` | — | Skip the confirmation; required when stdin is not a terminal |
+| `--accept-new-host-keys` | — | As in `run-script` |
+| `--format`, `-f` | text | `json` prints the `run-script` JSON document (one entry in `hosts`) |
+
+Output and exit status are `run-script`'s: lines prefixed with `[connection name]`, exit `0` when the command exited with status 0 and `2` (`5` with `--detailed-exit-codes`) when it did not. The command's own exit status is `hosts[0].exit_code` in the JSON. The command is not stored anywhere by RustConn; it appears in the confirmation prompt and in the process list of the machine for the time `ssh` runs.
 
 ### test — Test connectivity
 
 ```bash
 rustconn-cli test "Server" [--timeout 10] [-f table|json|csv]
 rustconn-cli test all [--timeout 10] [-f table|json|csv]
-rustconn-cli test --group "Group" [--timeout 10] [-f table|json|csv]
+rustconn-cli test --group "Group" [--recursive] [--timeout 10] [-f table|json|csv]
 ```
 
 ```bash
@@ -730,9 +813,10 @@ rustconn-cli test all --timeout 5            # Custom timeout (seconds, default:
 rustconn-cli test all --format json          # Structured JSON with pass_rate and latency
 rustconn-cli test "My Server" --format csv   # CSV output
 rustconn-cli test --group "Production"       # Test the connections of one group
+rustconn-cli test -g "Production" -r         # ... and of all its sub-groups, the tree Connect All opens
 ```
 
-`--group` (`-g`) takes the place of the connection name; give one or the other. It selects the connections the way `list --group` does: the first group whose name matches, case-insensitively, and the connections directly in it, not those of its sub-groups. The output, `--timeout`, `--format` and the exit codes are those of `test all`. A group that does not exist, or that has no connections of its own, is an error with exit code `2`, as for an unknown connection.
+`--group` (`-g`) takes the place of the connection name; give one or the other. It selects the connections the way `list --group` does: the first group whose name matches, case-insensitively, and the connections directly in it; with `--recursive` (`-r`) also those of every sub-group below it. The output, `--timeout`, `--format` and the exit codes are those of `test all`. A group that does not exist, or that has no connections to test, is an error with exit code `2`, as for an unknown connection; when the group's connections are all in sub-groups, the message suggests `--recursive`.
 
 What `test` probes depends on the connection:
 
@@ -745,7 +829,9 @@ What `test` probes depends on the connection:
 | Zero Trust, AWS Session Manager | `aws ssm describe-instance-information`, which must report `PingStatus` `Online` |
 | Everything else | TCP connect to host and port |
 
-The jump host probe never sends a password. It runs `ssh` with `BatchMode=yes` and `StrictHostKeyChecking=yes`, as `run-script` treats jump hosts: it logs in with an SSH key or the agent, and refuses a host key that is not in `known_hosts`. A jump host past the nearest one goes through the same `ProxyCommand` or `-J` route `run-script` builds. A failure names the part that failed, `Jump host … unreachable` or `Target … unreachable from jump host …`, with `jump_host_status` and `target_status` in the details. `--timeout` bounds the probe itself, the jump host login included. Choosing a reachable gateway among fallback jump hosts happens before it and can take up to about twice `--timeout` for each fallback that does not answer.
+The jump host probe never sends a password. It runs `ssh` with `BatchMode=yes` and `StrictHostKeyChecking=yes`, as `run-script` treats jump hosts: it logs in with an SSH key or the agent, and refuses a host key that is not in `known_hosts`. A jump host past the nearest one goes through the same `ProxyCommand` or `-J` route `run-script` builds. A failure names the part that failed, `Jump host … unreachable` or `Target … unreachable from jump host …`, with `jump_host_status` and `target_status` in the details. The target counts as reachable once the jump host confirms the forwarded channel, which it does only after it has connected to the target; a server that waits for the client to speak first (RDP, HTTP, WinRM) therefore passes as soon as the jump host reaches it, instead of running into the timeout. `--timeout` bounds the probe itself, the jump host login included. Choosing a reachable gateway among fallback jump hosts happens before it and can take up to about twice `--timeout` for each fallback that does not answer.
+
+A probe of a VNC server, direct or through a jump host, is a connection that ends before authentication, which TigerVNC counts toward its blacklist (`BlacklistThreshold`, 5 by default), so repeated tests can lock the client address out for a while.
 
 A test that cannot run is **skipped**, which is neither a pass nor a failure. That happens for a serial device, a Zero Trust provider other than AWS Session Manager, a Kubernetes connection with no pod, a Web connection that browses through an SSH tunnel or a SOCKS proxy, an SSH connection routed by its own ProxyCommand or ProxyJump option, a jump host route that is not a plain `[user@]host[:port]` list, a jump host that wants a password, a passphrase, a PIN or a host key confirmation, and a missing `ssh`, `kubectl` or `aws`. The reason is printed: `SKIPPED: …` in the table, the `skipped` detail in JSON, the `skip_reason` column in CSV. When a jump host stops the test, `skip_kind` (a `details` key in JSON, the last CSV column) says which: `jump_host_needs_password` (the jump host also accepts a password or keyboard-interactive login, which a non-interactive test cannot give), `jump_host_auth_failed` (it rejected the key and offers nothing else), `jump_host_needs_passphrase` or `jump_host_key_unconfirmed`.
 
@@ -883,7 +969,7 @@ Imported groups are merged into the saved ones, with or without `--auto`. An imp
 
 Before 0.27.0, `rustconn-cli import` skipped an imported group whenever a group with the same name was already saved or imported, wherever it was. The connections of a skipped group then show as ungrouped and its subgroups as top-level groups, and importing the same file again does not repair this: the connections are skipped as duplicates, and the missing groups are added empty. Delete the groups and connections of the old import, then import the file again.
 
-Additional import formats: `rdp` (Microsoft RDP files), `rdm` (Remote Desktop Manager), `virt-viewer` (`.vv` files), `libvirt` (GNOME Boxes / virsh XML), `secure-crt` (SecureCRT `.ini` session directory), `putty` (PuTTY / KiTTY sessions exported from the Windows Registry as `.reg`), `mremoteng` (mRemoteNG `confCons.xml`; a fully encrypted file is refused with an error), `asbru` (an Asbru-CM YAML file). `rustconn-cli import` stores no passwords, even from the files that carry them (a Remote Desktop Manager export with credentials, `.vv` and libvirt files): re-enter them after importing, or import such a file in the GUI, which puts them in the secret backend. Exports never contain a password.
+Additional import formats: `rdp` (Microsoft RDP files), `rdm` (Remote Desktop Manager), `virt-viewer` (`.vv` files), `libvirt` (GNOME Boxes / virsh XML), `secure-crt` (SecureCRT `.ini` session directory), `putty` (PuTTY / KiTTY sessions exported from the Windows Registry as `.reg`), `mremoteng` (mRemoteNG `confCons.xml`; a fully encrypted file is refused with an error), `asbru` (an Asbru-CM YAML file). Saved passwords that a file carries (Ásbrú-CM, whose passwords are decrypted, a Remote Desktop Manager export with credentials, `.vv` and libvirt files) go to the configured secret backend, as in the GUI, and the connections read them from there (password source Vault); the summary says how many were stored, and `--dry-run` how many would be. A password the backend refuses is printed as a warning and its connection asks for one on connect. A build without the `secret-management` feature has no backend to store into: it says how many passwords it left out, and those connections ask for theirs. Exports never contain a password.
 
 MobaXterm import maps SSH, SFTP, RDP, VNC, Telnet, Serial, MOSH and Browser (→ Web) session types. Rsh/Rlogin is imported as Telnet, and FTP as SFTP (RustConn has no FTP client, so check the port — SFTP uses 22 — and credentials before connecting). Session types with no RustConn equivalent (XDMCP, file browser, local shell, AWS S3, WSL) are reported as skipped. A Serial session keeps its baud rate and framing but carries the Windows COM port name verbatim, so retarget it to a `/dev/tty*` path before connecting.
 
@@ -1136,6 +1222,30 @@ rustconn-cli secret verify-keepass --database ~/vault.kdbx --yubikey 2       # Y
 > rustconn-cli group edit Production --kdbx-path ~/prod.kdbx     # inherited by the group's connections
 > ```
 
+> **A connection's backend profile is used.** When a connection, or a group
+> above it, picks a backend profile (**Use a Different Backend** in its dialog),
+> `secret get/set/delete`, `add --password-stdin`, `run-script` and the clean-up
+> after `delete` use that profile, not the default backend. rustconn-cli opens
+> profiles of type KeePass, system keyring, encrypted file and `pass`; for a
+> Bitwarden, 1Password, Passbolt, Proton Pass or portable-file profile it stops
+> with an error naming the profile, since those need a session only RustConn
+> asks for. A profile that is not set up on this computer (removed, or chosen
+> on another one) is replaced by the default backend, with a warning, for a
+> read, a write and a delete alike, as in RustConn. `show` and `group show` print the
+> profile a connection or group picks, and `--format json` adds it as
+> `secret_backend`. Renaming or moving a connection in the CLI leaves a
+> password kept in a profile at its old path if the address changes. The CLI warns for
+> affected connections and groups. Move the entry manually in the vault, or save the
+> password again under the new path. A native export (`.rcn`) leaves the
+> choice out; importing a file that has one keeps it.
+
+> **A chosen vault entry is left to RustConn.** A connection set to read its
+> password from an existing vault entry (**Use an Existing Vault Entry** in its
+> dialog) is refused by `secret get` and `secret set` with an error naming the
+> entry, and `run-script` goes on without its password, since rustconn-cli does
+> not read those entries. `show` prints the entry, and `--format json` adds it
+> as `vault_entry`.
+
 > **`secret get` honours "Search from vault root".** When that option is on in
 > Settings → Secrets for the backend in use (KeePass, Bitwarden, 1Password,
 > Passbolt or pass) and RustConn's own entry is missing, the command widens to a
@@ -1241,8 +1351,8 @@ Dynamic folders generate connections by executing a user-defined script.
 |------------|-------------|
 | `dynamic-folder list` | List groups with dynamic folder configuration (`--format`) |
 | `dynamic-folder show <name>` | Show configuration and generated connections |
-| `dynamic-folder refresh <name>` | Execute the script and update connections |
-| `dynamic-folder set <name>` | Create or update dynamic folder (`--script`, `--workdir`, `--timeout`, `--refresh-interval`) |
+| `dynamic-folder refresh <name>` | Execute the script (or list the Proxmox guests) and update connections |
+| `dynamic-folder set <name>` | Create or update dynamic folder (`--script`, `--workdir`, `--timeout`, `--refresh-interval`), or make it list the VMs and containers of a Proxmox VE host (`--proxmox-host`, `--proxmox-port`, `--proxmox-user`; the folder's key or password logs in) |
 | `dynamic-folder remove <name>` | Remove dynamic folder and its generated connections |
 
 ```bash
@@ -1251,9 +1361,14 @@ rustconn-cli dynamic-folder list --format json
 rustconn-cli dynamic-folder show "AWS Servers"
 rustconn-cli dynamic-folder set "AWS Servers" --script 'aws ec2 describe-instances ...' --timeout 60
 rustconn-cli dynamic-folder set "K8s Nodes" --script 'kubectl get nodes -o json | jq ...' --refresh-interval 300
+rustconn-cli dynamic-folder set "Proxmox" --proxmox-host pve.example.lan
 rustconn-cli dynamic-folder refresh "AWS Servers"
 rustconn-cli dynamic-folder remove "AWS Servers"
 ```
+
+A Proxmox refresh reads the folder's saved password from its backend profile. If the CLI cannot open that profile, it warns and continues with SSH key or agent authentication without reading a password from the default backend. A profile missing on this computer uses the default backend with a warning. After a miss, parent groups are searched only within the same backend profile and KeePass database.
+
+`dynamic-folder list --format json` prints an array with one object per dynamic folder. The keys `id`, `name`, `script`, `proxmox`, `working_directory`, `timeout_secs`, `refresh_interval_secs`, `last_refreshed_at` and `last_error` are always present; `working_directory`, `refresh_interval_secs`, `last_refreshed_at` and `last_error` may be `null`. For a Proxmox VE folder `script` is empty and `proxmox` is an object with `host`, `port`, `ssh_through_host` and `serial_fallback`; for a script folder `proxmox` is `null`. The login name of a Proxmox VE folder is left out of this output and of `show`, because the output may end up in logs. `--format csv` has the columns `group,script,timeout_secs,refresh_interval_secs,last_refreshed_at`; for a Proxmox VE folder the `script` column reads `proxmox:<host>:<port>`.
 
 ### recording — Manage session recordings
 

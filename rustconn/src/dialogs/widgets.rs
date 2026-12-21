@@ -773,6 +773,25 @@ impl SpinRowBuilder {
     }
 }
 
+/// Makes a `GtkFlowBox` a layout container only.
+///
+/// Its children are columns, groups or buttons, not items to pick, but
+/// GtkFlowBox styles each child as one: a grey background under the pointer and
+/// a focus stop of its own. Hover
+/// is to be decoration of something that reacts (GNOME HIG), and these children
+/// do not, so the `layout-only` class (`assets/style.css`) drops the highlight
+/// and the children leave the focus chain to the widgets inside them.
+///
+/// Call it after the children are inserted.
+pub fn make_flow_box_layout_only(flow_box: &gtk4::FlowBox) {
+    flow_box.add_css_class("layout-only");
+    let mut child = flow_box.first_child();
+    while let Some(widget) = child {
+        widget.set_focusable(false);
+        child = widget.next_sibling();
+    }
+}
+
 /// Makes a `StringList`-backed [`DropDown`] type-to-search actually work.
 ///
 /// `DropDown::set_enable_search(true)` shows a search entry, but it filters on
@@ -1075,59 +1094,47 @@ pub mod highlight_fields {
     }
 }
 
-/// Adds a "Select KeePass Database" file-picker button to `row`, writing the
-/// chosen `.kdbx` path into the row (issue #411).
+/// Opens the "Select KeePass Database" file chooser over the window of
+/// `anchor` and passes the chosen local `.kdbx` path to `on_pick` (issue #411).
 ///
-/// Shared by the connection editor and the group editor so both KeePass
-/// Database rows pick a file the same way.
-pub fn add_kdbx_browse_suffix(row: &adw::EntryRow) {
-    let button = Button::builder()
-        .icon_name("document-open-symbolic")
-        .tooltip_text(i18n("Select KeePass Database"))
-        .valign(gtk4::Align::Center)
-        .css_classes(["flat"])
+/// Shared by the connection editor and the group editor, through the backend
+/// choice, so both pick a database file the same way.
+pub fn choose_kdbx_file(
+    anchor: &impl IsA<gtk4::Widget>,
+    on_pick: impl Fn(std::path::PathBuf) + 'static,
+) {
+    let filter = gtk4::FileFilter::new();
+    filter.add_pattern("*.kdbx");
+    filter.set_name(Some(&i18n("KeePass Database (*.kdbx)")));
+    let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+    filters.append(&filter);
+    let dialog = gtk4::FileDialog::builder()
+        .title(i18n("Select KeePass Database"))
+        .modal(true)
+        .filters(&filters)
+        .default_filter(&filter)
         .build();
-    button.update_property(&[gtk4::accessible::Property::Label(&i18n(
-        "Select KeePass Database",
-    ))]);
-    row.add_suffix(&button);
-
-    let row = row.clone();
-    button.connect_clicked(move |button| {
-        let filter = gtk4::FileFilter::new();
-        filter.add_pattern("*.kdbx");
-        filter.set_name(Some(&i18n("KeePass Database (*.kdbx)")));
-        let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
-        filters.append(&filter);
-        let dialog = gtk4::FileDialog::builder()
-            .title(i18n("Select KeePass Database"))
-            .modal(true)
-            .filters(&filters)
-            .default_filter(&filter)
-            .build();
-        let Some(window) = button
-            .root()
-            .and_then(|r| r.downcast::<gtk4::Window>().ok())
-        else {
-            tracing::warn!("KeePass database picker: button has no window root");
-            return;
-        };
-        let row = row.clone();
-        dialog.open(
-            Some(&window),
-            gtk4::gio::Cancellable::NONE,
-            move |result| match result {
-                Ok(file) => {
-                    if let Some(path) = file.path() {
-                        row.set_text(&path.to_string_lossy());
-                    } else {
-                        tracing::warn!("KeePass database picker: chosen file has no local path");
-                    }
+    let Some(window) = anchor
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+    else {
+        tracing::warn!("KeePass database picker: anchor has no window root");
+        return;
+    };
+    dialog.open(
+        Some(&window),
+        gtk4::gio::Cancellable::NONE,
+        move |result| match result {
+            Ok(file) => {
+                if let Some(path) = file.path() {
+                    on_pick(path);
+                } else {
+                    tracing::warn!("KeePass database picker: chosen file has no local path");
                 }
-                Err(e) => tracing::debug!(error = %e, "KeePass database picker closed"),
-            },
-        );
-    });
+            }
+            Err(e) => tracing::debug!(error = %e, "KeePass database picker closed"),
+        },
+    );
 }
 
 /// Marker function for xgettext to discover dialog header button labels.

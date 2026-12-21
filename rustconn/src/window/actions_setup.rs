@@ -52,6 +52,9 @@ impl MainWindow {
         self.setup_history_actions(window, &state);
         self.setup_misc_actions(window, &state, &sidebar, &terminal_notebook);
         self.setup_detach_actions(window);
+        // Re-applies the tab title format on a setting change or a folder edit
+        // (issue #597).
+        detach_actions::setup_retitle_action(window, &terminal_notebook);
         Self::setup_smart_folder_actions(window, &state, &sidebar);
     }
 
@@ -768,6 +771,10 @@ impl MainWindow {
             // given. On a real close it is the synchronous half of the lock that
             // matters — see `AppState::lock_portable_store`.
             if let Ok(mut state_mut) = state_clone.try_borrow_mut() {
+                for profile in &mut state_mut.settings_mut().secrets.backend_profiles {
+                    profile.settings.portable_passphrase = None;
+                    profile.settings.kdbx_password = None;
+                }
                 state_mut.lock_portable_store();
             }
 
