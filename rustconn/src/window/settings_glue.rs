@@ -40,6 +40,7 @@ impl MainWindow {
         // button is pressed, and holding a `Ref` while wiring it would mean the
         // dialog owned one for as long as it was open.
         dialog.connect_credential_transfer(&state);
+        dialog.connect_backend_profiles(&state);
         dialog.connect_portable_passphrase_change(&state);
         dialog.connect_monitoring_override_reset(&state);
         if open_secrets_page {
@@ -167,6 +168,11 @@ impl MainWindow {
                         Self::refresh_header_subtitle(&header_title, &notebook, &state);
                     });
                 }
+
+                // A changed tab title format reaches the open tabs, and the
+                // window title that follows them, at once (issue #597). Queued
+                // to idle like the subtitle, for the same reason.
+                super::detach_actions::request_tab_retitle(&window_clone);
 
                 if let Ok(mut state_mut) = state.try_borrow_mut() {
                     let simple_sync_was = state_mut.simple_sync_enabled();

@@ -1,6 +1,6 @@
 # RustConnRu User Guide
 
-**Version 0.28.0** | GTK4/libadwaita Connection Manager for Linux and macOS
+**Version 0.29.0** | GTK4/libadwaita Connection Manager for Linux and macOS
 
 RustConn is a modern connection manager designed for Linux with Wayland-first approach, and it also runs on macOS. It supports SSH, RDP, VNC, SPICE, MOSH, SFTP, Telnet, WinRM, Serial, Kubernetes, Web protocols and Zero Trust integrations through a native GTK4/libadwaita interface.
 
@@ -219,15 +219,37 @@ the exact text of the search field, so it includes the protocols you ticked, any
 
 ### Password Vault Button
 
-The Password Vault button lives in the sidebar's bottom toolbar and shows
-integration status:
-- **Highlighted** — Password manager enabled and configured
-- **Dimmed** — Disabled or not configured
-- Click to open appropriate password manager:
-  - KeePassXC/GNOME Secrets for KeePassXC backend (in Flatpak, launches KeePassXC on the host via `flatpak-spawn`)
-  - Seahorse/GNOME Settings for libsecret backend
-  - Bitwarden web vault for Bitwarden backend
-  - 1Password app for 1Password backend
+The key button in the sidebar's bottom toolbar shows the state of the secret backend you selected. The state is carried by the icon, the tooltip and the accessible label as well as by the colour, so it reads the same with a screen reader or without colour vision.
+
+| State | Icon | Colour | Click |
+|---|---|---|---|
+| Unlocked | key | green | opens the backend's password manager |
+| Ready (a backend with no lock, such as the system keyring) | key | none | opens the backend's password manager |
+| Locked | closed padlock | orange | opens the unlock dialog |
+| Needs setup (not signed in, no database file) | warning triangle | orange | opens Settings, Secrets |
+| Unavailable (not installed, not answering) | error | red | opens Settings, Secrets |
+| Unlocking or checking | key or loading | dimmed | nothing |
+| Turned off | key | dimmed | opens Settings, Secrets |
+
+The password manager that opens is KeePassXC or GNOME Secrets for the KeePass backend (in Flatpak, KeePassXC on the host through `flatpak-spawn`), Seahorse or GNOME Settings for the system keyring, the Bitwarden web vault for Bitwarden, and the 1Password app for 1Password.
+
+A backend that is locked because you chose not to store its password (Bitwarden, a KeePass database, the portable file) is a normal state, not a fault, so RustConn does not show a banner for it. The password is asked for when a connection needs it, or when you click the button. A password you stored in the system keyring or the encrypted file is used without asking, and the button then shows the backend as unlocked.
+
+When you have more than one backend (see Several credential backends), the button shows the most urgent state among the default backend and the backends your connections and groups use, and names that backend in its tooltip. Clicking it opens a list of those backends with their state, an **Unlock** button on each locked one, **Open password manager** and **Backend settings…**. With one backend there is no list.
+
+#### Unlocking in context
+
+When you connect to a host whose password is in a locked Bitwarden vault and the master password is not stored, RustConn asks for it in a dialog with three answers: **Cancel** (the connection is not started), **Enter Password Instead** (RustConn asks for this connection's own password, and does not ask for the vault again this session) and **Unlock & Connect**. A wrong master password shows an error and keeps the dialog open. The master password is passed to the Bitwarden CLI and never stored. What stays is the session key, in memory, until you close RustConn; there is no idle timeout and locking the screen does not lock the vault. Clicking the button asks again after you declined.
+
+Two connections started together share one dialog.
+
+#### Unlock the vault (setting)
+
+In Settings, Secrets, a row **Unlock the vault** appears for Bitwarden, a KeePass database and the portable file when their password is set to **Don't save**:
+
+- **When RustConn needs it** (default): the dialog above, at the first connection that needs the vault.
+- **At startup**: once, after the main window is shown. It never delays the window. A backend profile has no such entry.
+- **Only manually**: RustConn never asks on its own. The startup banner stays while the backend is locked, with an **Unlock…** button, and you can use the key button or Settings.
 
 ### Auto-hide the Sidebar on Connect
 
@@ -251,10 +273,19 @@ The Connection Wizard provides a streamlined 3-step flow for creating connection
 
 **Step 1 — Protocol Selection:**
 Protocols are displayed in a grouped FlowBox layout that wraps adaptively on narrow windows:
-- **Secure Shell:** SSH, MOSH, SFTP
-- **Remote Desktop:** RDP, VNC, SPICE
-- **Terminal:** Telnet, WinRM, Serial, Custom Command
-- **Other:** Kubernetes, Zero Trust, Web
+- **Secure Shell:** SSH, SFTP, MOSH
+- **Remote Desktop:** RDP, VNC, SPICE, WinRM
+- **Terminal:** Telnet, Serial, Custom Command
+- **Cloud:** AWS SSM, Google Cloud IAP, Azure, Zero Trust
+- **Infrastructure:** Kubernetes, Proxmox VE, Web
+
+The **AWS SSM**, **Google Cloud IAP** and **Azure** cards open the Zero Trust form with that provider already chosen (**Azure** opens on Azure Bastion; the **Provider** row also offers Azure SSH). The **Zero Trust** card, subtitled **Other providers**, opens on Cloudflare Access and lists the rest (Teleport, Tailscale SSH, Boundary, Hoop.dev). The connection is the same Zero Trust connection as before, whichever card you use. The five groups sit side by side in the normal dialog, three per line below 640sp and two per line in the narrowest window; no group has more than four cards.
+
+The **AWS SSM**, **Google Cloud IAP**, **Azure**, **Kubernetes** and **Proxmox VE** cards show the provider's mark (Amazon Web Services, Google, Microsoft, Kubernetes and Proxmox) instead of a generic icon. The marks are monochrome and take the theme's text colour, so they follow dark mode and high contrast; they are decoration, and the card's name is its accessible name. The Zero Trust card and the Zero Trust providers without a mark in the bundled sets (OCI Bastion, Teleport, Tailscale SSH, Boundary, Hoop.dev) keep the generic lock icon. The marks come from the bundled Font Awesome Free brands set and the Proxmox mark in `rustconn/assets/icons/symbolic`; the marks belong to their owners and are shown only to name the service.
+
+The search field at the top has the focus when the dialog opens. Type to filter the cards by name or description (`shell`, `powershell`, `file`); provider names work too (`aws`, `ssm`, `gcp`, `google`, `iap`, `azure`, `bastion`, `tailscale`), in every interface language; every word you type must match, and a group with no match disappears. **Enter** opens the first card left in reading order, **Down** or **Tab** moves to the cards, **Escape** clears the search and a second **Escape** closes the dialog. When nothing matches, the dialog says **No Results**.
+
+The footer has **Advanced…** (the full connection editor), **Import Connections** (the same dialog as **Import…** in the main menu, Ctrl+I) and **New Dynamic Folder** (the Proxmox VE page, the same as the **Proxmox VE** card).
 
 **Step 2 — Connection Details:**
 Adaptive form based on the selected protocol:
@@ -289,7 +320,7 @@ The full editor provides access to all connection options. **Cancel** closes it,
 - Username
 - Password source selection:
   - **Prompt** — Ask for password on each connection
-  - **Vault** — Store/retrieve from the configured secret backend (see [Choosing a Secret Backend](#choosing-a-secret-backend)). See *User name and domain from the vault* below.
+  - **Vault** — Store/retrieve from the configured secret backend (see [Choosing a Secret Backend](#choosing-a-secret-backend)). See *User name and domain from the vault* below. The **Password Source** row says *Saved in …* or *None saved in …* with the backend's name. With the system keyring (Secret Service, macOS Keychain) it is known as soon as the editor opens on a saved connection, without reading the password, so a locked keyring asks for nothing. With any other backend the row shows the answer after **Load** or **Test credential resolution** has read the vault, and it clears when the name, host, protocol, group or source changes.
   - **Variable** — Read credentials from a named secret global variable
   - **Inherit** — Use credentials from parent group
   - **Script** — Resolve password from an external command (see [Script Credentials](#script-credentials))
@@ -1159,13 +1190,14 @@ the prompt and types the credential for you.
 **Default prompt patterns:**
 
 ```
-^\[sudo\] (?i:password|mot de passe|passwort|contraseña|senha|wachtwoord|пароль|hasło|heslo)\b[^:]*:\s*$
+^\[sudo(?:: [\p{L} ]+)?\] (?i:password|mot de passe|passwort|contraseña|senha|wachtwoord|пароль|hasło|heslo|parola|парола|პაროლი|密码)\b[^:]*[:\x{FF1A}]\s*$
 ^(?i:password|mot de passe|passwort|contraseña|senha|wachtwoord|пароль|hasło|heslo)\s*:\s*$
+^\[su: [\p{L} ]+\] (?i:password|mot de passe|passwort|contraseña|senha|wachtwoord|пароль|hasło|heslo|parola|парола|პაროლი|密码)\b[^:]*[:\x{FF1A}]\s*$
 ^doas \([^)]+\) password:\s*$
 ^[Ee]nable [Pp]assword:\s*$
 ```
 
-These cover sudo, su, doas and Cisco-style enable prompts; the first two also match the word "password" in French, German, Spanish, Portuguese, Dutch, Ukrainian/Russian, Polish and Czech/Slovak. Add your own if the remote
+These cover sudo, su, doas and Cisco-style enable prompts, including sudo-rs's `[sudo: authenticate] Password: ` and its `su`'s `[su: authenticate] Password: `, whose context is translated (`[sudo: 验证] 密码： `). The sudo, su and sudo-rs patterns match the word "password" in French, German, Spanish, Portuguese, Dutch, Ukrainian/Russian, Polish and Czech/Slovak; after a `[sudo…]` or `[su: …]` tag also in Romanian, Bulgarian, Georgian and Chinese, with the Chinese full-width colon `：`. A bare prompt without a tag does not say which program asks, so it keeps the shorter list: for Chinese util-linux `su` (`密码： `) add a custom pattern. Add your own if the remote
 system uses a non-standard one, and **anchor it** — see the security note below.
 
 The patterns field is one regex per line rather than a comma-separated list because a
@@ -2059,9 +2091,7 @@ Before opening SFTP, RustConn automatically runs `ssh-add` with your configured 
 - Right-click an SSH connection in sidebar → "Open SFTP"
 - Or use the `win.open-sftp` action while a connection is selected
 
-On Linux, RustConn tries file managers in this order: `dolphin` (KDE), `nautilus` (GNOME), `xdg-open` (fallback). The `SSH_AUTH_SOCK` environment variable is injected into the spawned process so the file manager can access the SSH agent.
-
-On KDE, if `dolphin` is not found (e.g., in Flatpak), `xdg-open` is used — which opens whichever application is registered as the `sftp://` handler. See [SFTP Troubleshooting](#sftp-troubleshooting) if the wrong application opens.
+On Linux, RustConn starts the application your desktop registered as the handler of `sftp://` links (the one `gio mime x-scheme-handler/sftp` reports) directly, not through `xdg-open`, and injects `SSH_AUTH_SOCK` into the spawned process so the client can reach the SSH agent. If no handler is registered, or the registered one is a media player such as VLC, it falls back to the first of FileZilla, Dolphin, Nautilus, Caja, Nemo and Thunar found on `PATH`; with none of them it says that no app is available. In a Flatpak the sandbox cannot see the host's handlers, so `xdg-open` is used and the host decides. **Settings → Connection → Core Clients → SFTP Client** shows what Open SFTP will start: `Default: <app>` for the system handler, or the app's name for a fallback.
 
 On macOS there is no `xdg-open`, `dolphin` or `nautilus`; RustConn opens locations through `open(1)`, which hands the `sftp://` URI to the default handler registered with Launch Services. The "SFTP via Midnight Commander" mode below is the recommended way to browse SFTP on a Mac, since it does not depend on a `sftp://` handler being installed.
 
@@ -2159,7 +2189,7 @@ installed Chromium browser or the embedded browser instead, as described above.
 
 This section is Linux-only. On macOS see the `open(1)` / Midnight Commander note above.
 
-RustConn opens `sftp://` URIs via `xdg-open`, which delegates to your desktop's default handler. On KDE, if FileZilla is installed, it may register itself as the default `sftp://` handler instead of Dolphin.
+RustConn opens `sftp://` links with your desktop's default handler for them. On KDE, if FileZilla is installed, it may register itself as the default `sftp://` handler instead of Dolphin.
 
 To set Dolphin (recommended for SSH key support):
 
@@ -2571,13 +2601,17 @@ When a terminal session disconnects (SSH, Telnet, Serial, Kubernetes, Zero Trust
 - Reconnect uses the same connection settings (host, credentials, protocol options)
 - If the connection fails again, the banner reappears
 - Close the tab normally with Ctrl+Shift+W to dismiss
-- While the banner is shown, with focus in the session's terminal, three keys work. An ended terminal takes no input, so the keys are free; they work the same in a tab, a split pane, a detached window and a cluster window, and under a non-Latin keyboard layout. With Ctrl, Alt or Super held they keep their usual meaning:
+- While the banner is shown, with focus in the session's terminal, these keys work. An ended terminal takes no input, so the keys are free; they work the same in a tab, a split pane, a detached window and a cluster window, and under a non-Latin keyboard layout. With Ctrl, Alt or Super held they keep their usual meaning, except Ctrl+D:
 
   | Key | Action |
   |-----|--------|
   | **R** | Reconnect, as the **Reconnect** button does |
   | **Q** | Close the session, without asking. In a split it closes the pane whose terminal has focus |
+  | **Ctrl+D** | Close the session, as **Q** does, so pressing Ctrl+D again closes the next ended tab. Only Ctrl+D on its own: Ctrl+Shift+D, Ctrl+Alt+D and Super+Ctrl+D are left alone. A Ctrl+D held down while the shell exits does not close the tab: its key repeat is ignored, and the tab closes when you let go of D and press it again, however soon, even with Ctrl kept down. When the tab has seen no D since it got the focus, so RustConn cannot tell whether D is still held, the first Ctrl+D closes once the tab has had the focus for 700 ms and 700 ms have passed since the last Ctrl+D: a held D would have repeated into the tab by then. After typing `exit`, which has no D, a quick Ctrl+D closes the tab at once. On a live session Ctrl+D still goes to the shell as end of input |
   | **Enter**, then **Enter** again | The first Enter highlights the banner's suggested button and the hint reads *Press Enter again to reconnect*; the second Enter clicks it. When the banner offers **Log In to …** for expired cloud credentials, that is the suggested button and Enter twice signs in. Any other key cancels the first Enter, and holding Enter down does not count as a second press |
+
+- **Ctrl+D works the same in every tab whose session is not running**, not only behind this banner: an ended or failed embedded RDP or VNC session (one whose first connection attempt failed too) and a connection failure tab, such as a Web connection's whose SOCKS tunnel did not open, close on Ctrl+D with the focus in the tab or on its tab in the tab bar. A running session always gets the key: a shell, `mc`, a remote desktop and a web page see Ctrl+D as before. In the sidebar Ctrl+D still duplicates the connection
+- **An ended tab you are not looking at is highlighted.** Every ended or failed session's tab carries the red disconnected mark; when it is not the selected tab it also gets a line under it, a highlighted tab-bar edge while it is scrolled out of view, and a dot in Tab Overview. Selecting the tab clears the highlight
 
 - A **Local Shell** whose shell exits gets the same banner: **R** (or **Reconnect**) starts a new shell in the same tab. With **Close tab on clean exit** on (Settings → Terminal), a shell that exits cleanly (`exit`, Ctrl+D) closes its tab instead
 - Right-click in the terminal of an ended session: **Reconnect** heads the menu. It is offered only while the session has ended, never on a live one or while a cloud login runs in the terminal, and works in a tab, a split pane, a detached window and a cluster window. With **Right-click pastes** on, right-click pastes and there is no menu
@@ -2731,7 +2765,7 @@ Per-session activity and silence detection for terminal tabs, inspired by KDE Ko
 
 **Silence mode** is useful when you're watching a stream of output (logs, compilation) and want to know when it stops — indicating the process has finished or stalled.
 
-**Command finished mode** is the only event-driven mode: instead of guessing from output timing, it reacts to the shell announcing that a command ended (via the OSC 133 shell-integration sequence), so the notification carries the exit code. It needs two things the timing modes do not — RustConn built with VTE 0.78 or newer, and shell integration sourced on the *remote* side (most modern distributions ship it for bash/zsh/fish). Where either is missing the mode simply never fires. The per-tab quick toggle cycles Off → Activity → Silence → Command finished → Off. The same OSC 133 signal also drives prompt navigation and the failed-command marker — see [Shell Integration (Prompt Navigation)](#shell-integration-prompt-navigation).
+**Command finished mode** is the only event-driven mode: instead of guessing from output timing, it reacts to the shell announcing that a command ended, so the notification carries the exit code. It needs two things the timing modes do not: RustConn built with VTE 0.78 or newer, and a shell on the *server* that reports each finished command. That report is VTE's own `vte.shell.postexec` sequence, not the OSC 133 marks other terminals use. VTE's `vte.sh` sends it, but only when `VTE_VERSION` is set, which SSH does not pass on, so on an SSH server it does not run by itself. To set a server up, choose **Command finished** in the connection editor or in Preferences ▸ Monitoring and press **Copy** on the **Server Setup** row (choosing it from a tab's menu offers **Copy Lines** in a toast), then paste the lines at the end of `~/.bashrc` (bash) or `~/.zshrc` (zsh) on the server and open a new session. They report a command only after one has run, so an empty Enter is silent. Where either requirement is missing the mode simply never fires. The per-tab quick toggle cycles Off → Activity → Silence → Command finished → Off. The same report also drives prompt navigation and the failed-command marker — see [Shell Integration (Prompt Navigation)](#shell-integration-prompt-navigation).
 
 **Notification Channels:**
 1. **Tab indicator icon** — an icon appears on the tab (ℹ for activity, ⚠ for silence)
@@ -2901,15 +2935,15 @@ Groups can store default credentials (Username, Password, Domain) that are inher
 
 With the KeePass backend, you can keep different connections in different `.kdbx` files — for example a personal database and a corporate one — instead of one global database (issue [#411](https://github.com/totoshko88/RustConn/issues/411)).
 
-- **For a group:** right-click a group → **Edit Group** → **Identity** → **KeePass Database**, then pick the file with the folder button. Every connection beneath the group, including those in sub-groups, reads its vault credentials from that file.
-- **For one connection:** in the connection dialog's **Basic** tab, set **Password Source** to **Vault**; a **KeePass Database** row appears. It wins over the group's setting.
-- **Resolution order:** the connection's own database, then the nearest group above it that names one, then the global database from Settings → Secrets. Leave the field empty to inherit.
+- **For a group:** right-click a group → **Edit Group** → **Identity**, turn on **Use a Different Backend**, keep the default backend selected under **Backend** and press the folder button (**Choose Another Database…**). Connections using the default KeePass backend inherit this file, unless they or a nearer group select another one. A named backend uses its own database.
+- **For one connection:** in the connection dialog's **Basic** tab, set **Password Source** to **Vault**, turn on **Use a Different Backend**, keep the default backend selected and press the folder button. It wins over the group's setting.
+- **Resolution order for the default backend:** the connection's own database, then the nearest group above it that names one, then the global database from Settings → Secrets. The button next to the folder (**Use the Default Database**) goes back to inheriting. The switch's subtitle shows the database in use, for example *Using: Default (KeePassXC) · /home/me/…/work.kdbx*; a long path is shortened in the middle and read in full by a screen reader.
 
 Things to know:
-- Only the **file** changes. The database password, key file and YubiKey slot still come from Settings → Secrets, so the databases you combine should share them. A database that needs its own passphrase is not supported yet.
+- A database override on the default backend changes only the **file**. Its password, key file and YubiKey slot still come from Settings → Secrets. For a database with different unlock settings, add a separate KeePass backend and select it instead.
 - The path is **local to this computer** and is never written to a Cloud Sync, Group Sync or Simple Sync file, so each device sets its own. A value synced from another device never overwrites yours.
 - Switching the Password Source away from **Vault** clears the connection's database path.
-- The setting applies when the KeePass backend is active; with any other backend the **KeePass Database** rows are hidden and have no effect.
+- The setting applies when the KeePass backend is active; with any other backend the folder buttons are hidden and have no effect. A backend you add has its own database, set in its **New Backend** steps.
 - Passwords you save, load, test, copy or delete for a connection go to the database it resolves to, and a group's own password to the group's database.
 - Moving a connection (or a group) so that it resolves to a **different** database does not carry the stored password across files: the entry stays in the old database and you enter the password again. A rename or move within the same database still moves the entry.
 - **From the command line:** `rustconn-cli add … --kdbx-path FILE`, `rustconn-cli update NAME --kdbx-path FILE` and `rustconn-cli group edit NAME --kdbx-path FILE` set the same field (an empty value clears it), and `rustconn-cli secret get/set/delete` use the database the connection resolves to. See [CLI Reference](CLI_REFERENCE.md).
@@ -3437,12 +3471,38 @@ Dynamic Folders generate connections automatically by executing a user-defined s
 **Configure a Dynamic Folder:**
 1. Create or edit a group
 2. On the group dialog's **Dynamic** tab, switch on and expand **Dynamic Folder**
-3. Enter the script command (executed via `sh -c`)
+3. Leave **Source** on **Script** and enter the script command (executed via `sh -c`); **Proxmox VE** is described below
 4. Optionally set:
    - **Working Directory** — where the script runs
    - **Timeout** — maximum execution time (default: 30 seconds)
    - **Refresh Interval** — auto-refresh period (leave empty for manual only)
 5. Save
+
+**Proxmox VE folders:** instead of a script, a dynamic folder can list the virtual machines and containers of a Proxmox VE host. A refresh logs in to the host over SSH and runs `pvesh get /cluster/resources --type vm`, which lists the guests of every node of the cluster; each guest becomes a connection named after it, such as `web (101)`, and the host itself one named after the node. In a cluster, every other node gets a connection too, reached through the host at its cluster address, and each node's connection sits in its sub-folder with its guests. A node's connection is an ordinary SSH connection: a refresh creates it when the node appears and deletes it when the node leaves the cluster, and in between leaves it as you edit it, so its startup command, credentials and automation stay. A connection deleted by hand comes back at the next refresh while its node is in the cluster. A node's connection is deleted only when the host read the cluster's node list (`/etc/pve/.members`) in full; when it could not, the refresh removes no node connection and shows a warning. Templates are skipped, and on a cluster each node gets a sub-folder.
+
+- **Containers** open `pct enter <id>` on the host: a root shell, with no credentials of their own. A container on another node is reached through that node, which cluster nodes allow as root. Like Proxmox itself, the hop goes to the node's address in `/etc/pve/.members` (`ssh -t -o HostKeyAlias=<node> <address> ...`), since the host need not resolve the other nodes' names. When the cluster keeps the node's key in `/etc/pve/nodes/<node>/ssh_known_hosts` (Proxmox VE 8 and later), the hop checks it there, only reading that file, so it asks nothing. When the node's address is not known, the hop goes to the node's name, which must resolve on the host, and it still checks the key against that list: a key it lacks fails the hop with ssh's message instead of asking "yes/no" in the console.
+- **Virtual machines** log in with their own user and password: set the user in the connection's `vm_user` variable (**Edit → Data → Local Variables**), or type it over `${vm_user}` in **Username** for a VM reached over SSH, and the password on the connection (**Password Source**). A refresh keeps both. How the VM is reached depends on what the host and this computer can see:
+  - **over SSH through the host**, when the VM runs the QEMU guest agent and the host can open port 22 on one of the addresses it reports: the connection goes to that address with the host as its jump host, so it also gets SFTP and monitoring. Enable **QEMU Guest Agent** in the VM's **Options**, install `qemu-guest-agent` in the guest, then stop and start the VM (a reboot from inside does not add the agent's channel); `qm agent <id> ping` on the host tells whether it answers;
+  - **over SSH directly**, when the host cannot open that port (the VM is on another VLAN, or a firewall is in between) but this computer can: the refresh tries the addresses from here, and the connection goes straight to the VM;
+  - **on its serial console** otherwise: `qm terminal <id>` on the host (through the VM's node on a cluster), and RustConn wakes the console and types the user and password at its prompts. The VM needs a serial port with a login on it (`qm set <id> --serial0 socket`, then stop and start the VM, and a console on `ttyS0` in the guest); without a login the console stays blank. Press **Ctrl+O** to leave it;
+  - a VM with none of these, no address to reach and no serial port, gets a connection that only says so and what to change; refresh the folder after changing it.
+- **Limits of the SSH route:**
+  - RustConn learns a VM's address only from its QEMU guest agent, and only IPv4 addresses. Without the agent, the VM gets its serial console.
+  - The route is chosen at refresh time, from the host and from the computer that refreshes. If the VM gets a new address, or the network changes, refresh the folder. The first connection after a route change asks you to confirm it.
+  - "Directly" means from this computer. Another computer that shares the folder keeps that route until it refreshes on its own.
+- **Choose the routes** on the folder's **Dynamic** tab (Source **Proxmox VE**). Both are on by default; a refresh applies a change.
+  - **SSH Through the Host** off: a VM is never opened with the host as jump host, only directly from this computer when it can reach the VM.
+  - **Serial Console Fallback** off: a VM with no SSH route gets the connection that says what to change, instead of its serial console.
+- **Credentials of the host** are set once on the folder: its SSH key (or agent), its stored password and its jump host reach the refresh, the node's connection and the containers, which inherit them; the serial consoles use the folder's key. `pvesh`, `pct` and `qm` need `root`.
+- **A user other than root** works when it may use `sudo`. The refresh runs its commands through `sudo`: without a password when `sudo` asks for none, otherwise with the password stored on the folder, which it hands to `sudo` on its standard input (never on the command line). The consoles of containers and serial VMs then start with `sudo` too, and a rule answers its prompt once with the folder's password; the rule is gone after that prompt, or after 20 seconds, so no prompt inside the guest ever gets the host user's password. A serial VM's own password is then typed at its console, since the connection's password is the one `sudo` asks for. A container on another node is reached with root's cluster key, as for a root login. With a key and no stored password, `sudo` must ask for none. VMs reached over SSH need none of this.
+  - **One password for both:** the password stored on the folder logs in over SSH (when no key does) and answers `sudo`, so the user's SSH and `sudo` passwords must be the same.
+  - **Edits to the guests are not kept:** the `sudo` start of a console and its prompt rule are made by each refresh. Changes to a generated guest's startup command or automation are replaced; only its credentials and key stay (see *Editing a generated connection* below).
+- **Login shell:** the refresh command is sent encoded and run with `sh`, so the login's own shell (bash, fish, csh) does not matter.
+- **Host key:** the refresh only trusts a host key already in `known_hosts`, so the first refresh fails until the key is there. Connect to the host once over SSH (from a terminal, or a plain SSH connection in RustConn) and accept its key, then refresh.
+- **Set it up** from **New Connection** (Ctrl+N): the **Proxmox VE** card asks for a folder name, the host, its SSH port and user, and an SSH key or a password (leave both empty for the SSH agent and your default keys). **Create Folder** creates the folder with those credentials and lists the guests at once. An existing group becomes a Proxmox folder on its **Dynamic** tab: switch on **Dynamic Folder**, set **Source** to **Proxmox VE** and fill in the host. From the CLI: `rustconn-cli dynamic-folder set "<group>" --proxmox-host <host> [--proxmox-port 22] [--proxmox-user root] [--proxmox-no-jump] [--proxmox-no-serial]`.
+- **Refresh** on the folder in the sidebar, or `rustconn-cli dynamic-folder refresh "<group>"`, lists the guests again.
+
+**Editing a generated connection:** a refresh deletes the folder's connections and creates them again from its output, so most changes made in **Edit** last only until the next refresh; the editor says so in a banner. The credentials stay: for each connection a refresh recreates (same id), it keeps the username (also one typed over a variable such as `${vm_user}`), password source, domain, SSH key and authentication and the connection's own variables wherever the output leaves them unset. Set the password, the key or the user there once. They are kept only while the connection keeps its host, port and protocol: if the output points it somewhere else, the refresh starts it with no credentials, so they never follow it to another machine.
 
 **Script Output Format:**
 
@@ -3481,6 +3541,14 @@ The script must output a JSON array to stdout:
 | `tags` | `[]` | Tags for filtering |
 | `description` | None | Connection description |
 | `protocol_config` | None | Full protocol configuration in the native RustConn shape (0.24.8+, issue [#410](https://github.com/totoshko88/RustConn/issues/410)). When present it is the base the connection is built from, so a script can set anything the connection editor can — an SSH `startup_command`, an `auth_method`, RDP display options, and so on — not just host/port/username. Its `type` tag (`Ssh`, `Rdp`, `Vnc`, `Spice`, `Telnet`, `Mosh`) decides the protocol and the default port; the `protocol` string is then only used to warn on a mismatch |
+| `inherit_credentials` | `false` | When `true`, the connection takes its password from the dynamic folder (password source **Inherit**) and, for SSH, its key too when `protocol_config` does not set one, so credentials set once on the folder reach every generated connection |
+| `icon` | none | Icon of the generated connection, as in the editor's **Icon** field: an icon name (`computer-symbolic`) or an emoji |
+| `group_icon` | none | Icon of the sub-folder the entry lands in (the last segment of `group`). The first entry that names one sets it; a sub-folder that already has an icon keeps it |
+| `offer_as_jump_host` | `true` | When `false`, the connection is not listed in the **Jump Host** pickers, like turning off **Offer as Jump Host** in the editor |
+| `standalone` | `false` | Make an ordinary connection instead of a generated one: the first refresh that lists the entry creates it, later ones leave it as you edit it, and one removes it once the entry is no longer listed. Give the entry a `stable_id`, so a new name or address does not make it a different connection |
+| `stable_id` | none | A stable identity such as a VM id. When set, the connection's id comes from it instead of from `name`, `host` and `protocol`, so a connection whose name, address or sub-folder changes is still the same connection |
+| `jump_host` | none | The `name` of another entry in the same output to use as this SSH connection's jump host |
+| `automation` | none | The connection's automation (expect rules and the rest of the **Automation** tab) in the native shape, e.g. `{"expect_rules": [{"pattern": "login: *$", "response": "admin\\n", ...}]}` |
 
 **Full `protocol_config` example** (0.24.8+) — an SSH connection that always drops into a tmux session and authenticates via the agent:
 
@@ -3576,11 +3644,32 @@ Multi-codepoint emoji work as well — ZWJ sequences (`👨‍💻`, `❤️‍�
 
 The picker has three pages. **Icons** lists icon names for servers, devices, networks, storage and security, showing only the ones the active theme can draw; **Emoji** lists emoji suited to labelling machines and groups, from operating-system mascots to coloured dots; **Font Awesome** lists the brands set of Font Awesome Free, the logos of operating systems, clouds and vendors (`ubuntu`, `debian`, `windows`, `aws`, `docker`) that no icon theme has. These icons ship inside RustConn, so they draw the same under any theme and in Flatpak; their names are `fa-brands-<name>-symbolic`, and like other symbolic icons they take the theme's text colour. Type in the search field to filter the visible page by name or keyword (`wifi`, `linux`, `database`), and press Enter to take the first match. **More…** opens GTK's full emoji chooser, and **Clear** empties the field. The same button sits beside the **Icon** field of templates, Smart Folders, the connection wizard and Batch Edit, and previews the current value.
 
-Leave the field empty to use the default icon (folder for groups, protocol-based for connections).
+Leave the field empty to use the default icon (folder for groups, protocol-based for connections). While the field is empty the button shows a muted placeholder, and on the Finish step of the connection wizard that placeholder is the icon of the connection type you are creating.
 
 Font Awesome Free is by Fonticons, Inc.; its icons are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see `rustconn/assets/fontawesome/LICENSE.txt`).
 
 > **Note:** If the active icon theme does not carry the GTK icon name you entered, RustConn falls back to the default icon (folder or protocol) instead of drawing empty space. Under Flatpak this is the usual case for exotic names: the GNOME runtime ships only the Adwaita theme, so a name you found in a host icon browser may not exist inside the sandbox. See the [Adwaita named icons list](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/named-icons.html) for names that always resolve.
+
+### Tab Title Format
+
+Connections with the same name in different folders, such as `PVE` under every customer, open tabs that look alike. **Settings → Interface → Window → Tab Title** chooses what a connection's tab shows ([#597](https://github.com/totoshko88/RustConn/issues/597)):
+
+| Option | Tab title |
+|--------|-----------|
+| **Connection name** (default) | `PVE` |
+| **Parent folder / Connection name** | `Linux / PVE` |
+| **Full folder path / Connection name** | `Customer1 / Linux / PVE` |
+| **Connection name / Host name** | `PVE / 10.0.0.5` |
+
+- The folders are the connection's place in the sidebar tree, outermost first. In a nested tree (`Customer1 / Linux / PVE`), **Parent folder** shows the innermost folder. Use **Full folder path** to see the customer.
+- The host is the one the session connected to, with its `${…}` variables resolved. It is taken when the tab opens and again when the session reconnects in the same tab, so editing the connection's host does not retitle a tab still connected to the old one. A secret variable is never shown.
+- A connection in no folder, or one without a host (Serial, Kubernetes), shows its name only. A Local Shell and a Quick Connect tab are not affected.
+- The setting applies to every protocol and placement: a tab, the tab of a split view (named after the focused pane), a detached window and a cluster window's tabs.
+- A tab group's `[GroupName]` label and the title markers (⇄, ◉, ⏺, ●REC) stay in front: `[ci] Customer1 / Linux / PVE`.
+- A label typed in **Rename Tab…** is shown as typed, and renaming the connection keeps it. An empty field, or the connection's own name, goes back to the chosen option.
+- The tab tooltip always starts with the full folder path, whichever option is chosen.
+- Changing the setting, or renaming or moving a folder, retitles the open tabs at once. The sidebar keeps the plain names, and credential lookups are not affected.
+- With **Show connection in window title** on, the window title follows the tab title, so it includes the folder or host as well.
 
 ### Tab Grouping
 
@@ -3620,7 +3709,7 @@ The label names the tab only — no connection is created, and nothing about the
 
 The label is remembered across restarts with [Restore sessions on startup](#session-restore) (Settings → Interface): the snapshot stores the title each tab had, and the Local Shell reopens under it. It travels with a saved [workspace](#workspace-profiles) as well, since a workspace records the same title. Without either of those, the tab is gone at the next start along with every other session, and there is nothing left to name.
 
-The item is offered on Local Shell tabs only. A tab with a saved connection is renamed by editing that connection, which keeps the sidebar, the history and every open tab in step.
+A tab with a saved connection can be relabelled the same way. The label names that tab only, and the [Tab Title](#tab-title-format) setting does not change it. Leaving the field empty gives the tab its connection's name back, in the chosen tab title format. To rename the connection itself, edit it, which keeps the sidebar, the history and every open tab in step.
 
 ---
 
@@ -3633,7 +3722,7 @@ Templates are connection presets that store protocol settings, authentication de
 **Manage Templates:** Menu → Tools → **Templates** (or `rustconn-cli template list`)
 
 **Create Template:**
-- **From scratch:** Open Manage Templates → click the **New Template** button (the plus in the header) → configure name, icon (emoji or GTK icon name), protocol, default settings
+- **From scratch:** Open Manage Templates → click the **New Template** button (the plus in the header) → configure name, icon (pick a monochrome icon with the button beside the field, or type an emoji or icon name; an emoji that is neither is refused when you save), protocol, default settings
 - **From existing connection:** not available in the GUI. Create the template from scratch, or use `rustconn-cli template`
 
 **Use Template:**
@@ -3644,18 +3733,23 @@ Templates are connection presets that store protocol settings, authentication de
 
 **Template Fields:** Protocol, Host/Port, Username/Domain, Password Source, Tags, Icon, Protocol Config, Custom Properties, Pre/Post Tasks, WoL Config.
 
-**Predefined Templates:** RustConn ships with 21 built-in templates for common CLI tools that don't have dedicated protocol support:
+**Predefined Templates:** RustConn ships with 39 built-in templates for common CLI tools that don't have dedicated protocol support. Kubernetes and Zero Trust (AWS SSM, Google Cloud IAP, Azure, Tailscale, Cloudflare Access, Teleport, Boundary, Hoop) are connection types of their own, so there is no template that reaches a host with `kubectl`, `aws ssm start-session`, `gcloud compute ssh`, `az ssh` or `tsh ssh`. Each template has a monochrome icon that follows the theme colour (a Font Awesome brand mark where Font Awesome has one, a symbolic theme icon otherwise), and a connection made from it keeps that icon. Placeholders such as `${container}` are filled from your variables when you connect, as in any Custom Command.
 
 | Category | Templates |
 |----------|-----------|
-| Remote Desktop | 🖥️ RustDesk, 🔴 AnyDesk, 🌐 Remmina, 📡 WinBox |
-| Containers | 🐳 Docker, 🦭 Podman, 📦 LXC/LXD, 🧊 Incus, 🗃️ Distrobox |
-| Virtualization | 🖧 Virsh Console, 🟠 Proxmox VM, 🟡 Proxmox CT |
-| Hardware | 🔌 IPMI SOL, 🔧 Picocom, 🐟 Redfish BMC |
-| Cloud Access | 🛡️ WireGuard+SSH, 🚀 Teleport App, 🎛️ Cockpit |
-| Automation | ⚙️ Ansible, ⏰ WoL+SSH, ❄️ Nix Remote Build |
+| Cloud CLI | AWS SSO Login, AWS S3, gcloud Login, Azure Login |
+| Containers & VMs | Docker, Docker Compose, Podman, LXC/LXD, Incus, Distrobox, Toolbox, Multipass, Vagrant, Virsh Console, Proxmox VM, Proxmox CT |
+| Remote Access | WireGuard+SSH, Teleport App, Cockpit, Mosh |
+| Serial & Utilities | IPMI SOL, Picocom, Minicom, Redfish BMC, tmux, GNU Screen, htop, btop |
+| Databases | PostgreSQL, MySQL, Redis, MongoDB |
+| Remote Desktop | RustDesk, AnyDesk, Remmina, WinBox |
+| Automation | Ansible, WoL+SSH, Nix Remote Build |
 
-Click "More…" in the wizard grid to browse all predefined templates grouped by category. Your own ZeroTrust templates (created via Manage Templates) appear first in the grid automatically.
+Click "More…" in the wizard grid to browse all predefined templates grouped by category. A search field at the top filters them by name, category and description, hides the categories with no match and shows **No Results** when nothing fits. Enter takes the first match, Down moves to it, and Escape clears the text before it closes the popover. Your own ZeroTrust templates (created via Manage Templates) appear first in the grid automatically. A template whose icon is a symbolic or Font Awesome name shows that icon in the grid, in the popover and in the Manage Templates list; templates saved with an emoji keep it, and nothing is converted when you open or save them.
+
+**Keep Shell Open:** the Custom Command step, the connection editor and the template editor have a **Keep Shell Open** switch. When it is on, `sh` runs the command, then RustConn opens your `$SHELL` (or `/bin/sh` if unset or empty), so you can keep working in the tab; closing that shell closes the tab. When it is off (the default), the tab closes as soon as the command exits cleanly. The AWS SSO Login, AWS S3, gcloud Login and Azure Login templates turn it on, because they run once and return; psql, htop, tmux and the other tools that run until you quit them leave it off. Choosing a template in the wizard sets the switch from the template, and your own templates carry their own choice. The command is passed to the shell as a separate argument, so the usual `${...}` checks apply unchanged.
+
+**Host, Port and Username for a template:** when the command of a Custom Command contains `${host}` (PostgreSQL, MySQL, Redis, MongoDB, WinBox, Cockpit and your own templates), the step shows a **Host** row and the value becomes the connection's host. `${port}` adds a **Port** row (the database templates open on their usual port) and `${username}` adds a **Username** row. The rows appear and disappear as the command changes. The values are pasted into the command as typed, so they must be plain: a host name or IP address of letters, digits, dots, hyphens, underscores and colons, and a user name of letters, digits, dots, hyphens and underscores, neither starting with a hyphen. Anything else, such as spaces, `;`, `$(...)` or `-o...`, is marked in red and **Next** stays off.
 
 ### Snippets
 
@@ -3676,7 +3770,7 @@ pg_dump -h ${host} -U ${user} -d ${database} > /tmp/${database}_backup.sql
 **Manage Snippets:** Menu → Tools → **Snippets** (or `rustconn-cli snippet list`). The list is ordered by name, A to Z, ignoring case. The drop-down next to the search field changes the order to **Date created** or **Date modified**, newest first; snippets with the same date fall back to name order. The search text and the chosen order are kept when you add, edit or delete a snippet. The choice lasts while the window is open and starts on **Name** next time. The terminal's right-click menu, the picker and `rustconn-cli snippet list` use the name order.
 **Execute Snippet:** running a snippet is always started from the thing you want it to run *on*, never from the app menu. The menu belongs to the main window, so an entry there would fire against whatever session happened to be current — not necessarily the one you are looking at, and not a detached session window at all. Pick whichever of these matches what you have in front of you:
 
-1. **Right-click inside the terminal** — up to five snippets appear inline for one-click use, and **Execute Snippet…** (with its key, **Ctrl+Alt+E** by default) always follows them and opens the picker; with more than five snippets only **Execute Snippet…** is listed. **Ctrl+Alt+E** works from the keyboard too and sends to the terminal that has focus
+1. **Right-click inside the terminal** — up to five snippets appear inline for one-click use, and **Execute Snippet…** (with its key, **Ctrl+Shift+Z** by default) always follows them and opens the picker; with more than five snippets only **Execute Snippet…** is listed. **Ctrl+Shift+Z** works from the keyboard too and sends to the terminal that has focus Before 0.28.2 the default was Ctrl+Alt+E, which Emacs and other terminal programs use. A key you changed in Settings is kept as you set it, and one you never changed follows the new default; **Reset** in Settings, Interface, Keyboard Shortcuts brings back the default.
 2. **Right-click a connection in the sidebar** → **Execute Snippet...** — connects first if needed, then opens the picker
 3. **Menu → Tools → Snippets** → the ▶ button on a snippet's row
 4. **Command Palette** (**Ctrl+P**) with the `!` prefix — type `!` to list snippets and run the one you pick. Because the palette belongs to the main window, it cannot be sure which terminal has your focus (a detached window or a split pane may), so a palette-launched snippet **always asks for confirmation first**, naming the snippet and that it goes to the focused terminal.
@@ -4364,7 +4458,7 @@ set -g allow-passthrough on     # let wrapped sequences through untouched
 
 **Rendering** chooses which GTK renderer draws the interface. Leave it on **Automatic** unless the interface is sluggish: RustConn then uses the GPU renderer, except where it is known to behave worse than software rasterisation — X11 sessions whose compositor paints menus blank until you hover them, and macOS running inside a virtual machine, where the virtual GPU offers no accelerated OpenGL and the GPU path becomes both slow and CPU-hungry. **Software (Cairo)** forces software rasterisation everywhere; pick it if the interface lags, scrolls in steps, or responds late to typing in an environment the automatic choice does not recognise. **Hardware (GPU)** forces the GPU renderer, which is the setting for an X11 session with a driver that works fine. A `GSK_RENDERER` environment variable, if you set one, overrides all three. The choice applies on the next start, because GTK reads it while it opens the first window.
 
-**Window group:** Remember size (restore window geometry on startup), Show connection in window title (appends the active connection name so time-tracking tools can attribute usage; off by default for privacy), Show hierarchy path in header (shows the active connection's group path — e.g. `AWS Test Lab / Prod` — as a subtitle under the connection name in the content header, GNOME-breadcrumb style; off by default, updates when the active tab changes, and is blank for a connection that sits in the root with no parent group; independent of the window title, so time-tracking tools are unaffected), Show connection name in split panes (compact per-pane header; on by default for new installations, while an existing configuration keeps its stored value — also serves as the pane drag handle), Hide hover controls in split panes, Show directional tab-close items (close tabs to the left/right/others in the tab menu), Confirm before closing a connected tab (on by default; closing a tab with a live session asks first, tabs that are connecting, disconnected or local shells close at once; detached and group windows follow it too).
+**Window group:** Remember size (restore window geometry on startup), Tab Title (what a connection's tab shows: the connection name, the parent folder or the full folder path before it, or the host after it; see [Tab Title Format](#tab-title-format)), Show connection in window title (appends the active tab's title, `RustConn - <tab title>`, so time-tracking tools can attribute usage; it follows the Tab Title format; off by default for privacy), Show hierarchy path in header (shows the active connection's group path — e.g. `AWS Test Lab / Prod` — as a subtitle under the connection name in the content header, GNOME-breadcrumb style; off by default, updates when the active tab changes, and is blank for a connection that sits in the root with no parent group; independent of the window title, so time-tracking tools are unaffected), Show connection name in split panes (compact per-pane header; on by default for new installations, while an existing configuration keeps its stored value — also serves as the pane drag handle), Hide hover controls in split panes, Show directional tab-close items (close tabs to the left/right/others in the tab menu), Confirm before closing a connected tab (on by default; closing a tab with a live session asks first, tabs that are connecting, disconnected or local shells close at once; detached and group windows follow it too).
 
 **Connections group:** Open a new session on every double-click — off by default, so a double-click on a connection that is already running focuses that session instead of duplicating it (hold Shift or Ctrl, or use right-click → Open New Session, to force a second one). Turn it on if you routinely keep several concurrent sessions on the same host: every double-click then starts another session, and the modifier is no longer needed. On a running connection the first item of the sidebar context menu reads **Show Session** instead of **Connect**: it brings up the newest live session (or shows the "Already running in an external window" hint), whatever this setting says, and **Open New Session** in the same menu starts another one.
 
@@ -4389,7 +4483,7 @@ Also in this group: **Auto-hide the sidebar on connect**, and **Open tunnelled b
 - **Search from vault root** — when a password is not found at RustConn's own scoped path, look through the whole vault before giving up. Reading only: saving always writes back to RustConn's scoped path, so entries you create stay organised and this cannot overwrite another tool's data. Use it to reach credentials another tool stored outside RustConn's area. Available per backend (Bitwarden, 1Password, Passbolt, Pass, KeePassXC); on Proton Pass it is called **Search all vaults** and looks through every vault the account can see.
 - **Copy Passwords…** — move passwords you already have from one store into another. This is the supported way to migrate after changing backend.
 - **Credential Encryption** — Backend master passwords encrypted with AES-256-GCM + Argon2id (machine-specific key)
-- **Bitwarden Settings:** Vault status, unlock button, master password persistence, save to system keyring, auto-unlock, API key authentication for 2FA
+- **Bitwarden Settings:** Vault status, unlock button, master password persistence, save to system keyring, auto-unlock, API key authentication for 2FA, and **Unlock the vault** (see [Password Vault Button](#password-vault-button)) while the master password is not stored
 - **1Password Settings:** Account status, sign-in button, biometric auth support, service account token
 - **Passbolt Settings:** CLI detection, server URL, GPG passphrase, server configuration status
 - **Proton Pass Settings:** account status and a sign-in button that runs `pass-cli login` in a terminal. Items live in a vault named **RustConn**, created on the first save. In the Flatpak and the Snap the button opens a terminal inside RustConn instead, see [Proton Pass Not Working](#proton-pass-not-working)
@@ -4577,7 +4671,7 @@ Double-click source to start import immediately.
 |--------|:---------:|:-----------:|-----------|-------|
 | SSH Config | `~/.ssh/config` and `~/.ssh/config.d/` | Any file (**SSH Config File**) | SSH | Host blocks → connections |
 | Remmina | `~/.local/share/remmina/` | — | SSH, RDP, VNC, SFTP | One `.remmina` per connection |
-| Asbru-CM | `~/.config/asbru/`, `~/.config/pac/` | YAML file (**Asbru-CM YAML File**) | SSH, VNC, RDP | Variables converted to `${VAR}` |
+| Asbru-CM | `~/.config/asbru/`, `~/.config/pac/` | YAML file (**Asbru-CM YAML File**) | SSH, VNC, RDP | Variables converted to `${VAR}`; saved passwords decrypted and stored in your secret backend |
 | Ansible | `/etc/ansible/hosts`; `inventory`, `inventory.yml`, `inventory.yaml`, `inventory.ini`, `hosts`, `hosts.yml`, `hosts.yaml` in the working directory; `~/.ansible/hosts`, `~/.ansible/inventory`, `~/.ansible/inventory.yml` | INI/YAML file (**Ansible Inventory File**) | SSH | Groups preserved |
 | Royal TS / Royal TSX | — | `.rtsz` (compressed) or `.rtsx` file | SSH, Telnet, RDP, VNC | Folder hierarchy → groups; usernames inherited from folder credentials; passwords cannot be imported (encrypted in the document) |
 | MobaXterm | — | `.mxtsessions` | SSH, SFTP, RDP, VNC, Telnet, Serial, MOSH, Browser (→ Web), Rsh/Rlogin (→ Telnet), FTP (→ SFTP) | INI-based sessions; session types with no RustConn equivalent (XDMCP, file browser, local shell, AWS S3, WSL) are listed as skipped |
@@ -4779,6 +4873,12 @@ them encrypted under a key built into Royal TS. Neither is readable from outside
 application, so every affected connection is set to prompt for its password and the import
 result says so. Enter each password once on the first connect and let RustConn store it in
 your vault, or copy the passwords across through your password manager.
+
+#### From Ásbrú-CM
+
+Menu → **Import Connections…** (Ctrl+I) → **Asbru-CM** reads `~/.config/asbru/asbru.yml` (or `~/.config/pac/`), on macOS too; **Asbru-CM YAML File** reads another one. Folders become groups.
+
+Ásbrú keeps each connection's password in that file, encrypted with a key that is part of Ásbrú's own source code, so anyone with the file can read them. RustConn decrypts them and stores them in the secret backend the import uses (Settings → Secrets), the same way as Remote Desktop Manager passwords: the connections are set to **Vault** and read the password from there. After the import, consider deleting or protecting the Ásbrú file. An empty password is not stored, and neither is a marker such as `<<ASK_PASS>>` (the connection asks for its password) or `<<KEYCHAIN>>` (the password is kept outside the file; listed in **Warnings**). A password that does not decrypt is left out and listed in the result's **Warnings**; that connection asks for its password. SSH key passphrases are not imported: RustConn asks for them when needed and never keeps them in a backend.
 
 #### From Remote Desktop Manager
 
@@ -5040,7 +5140,7 @@ Instead of storing passwords directly per-connection, you can use **Global Varia
 | **Vault** | Resolves password from configured secret backend using connection name as lookup key | ✅ Yes |
 | **Variable** | Resolves password from a named Global Variable stored in vault | ✅ Yes |
 | **Script** | Executes an external command and uses stdout as password | ✅ Yes |
-| **Inherit** | Walks up the group hierarchy to find the first parent with Vault credentials | ✅ Yes |
+| **Inherit** | Looks for the group’s saved password. After a miss, continues only within the same backend profile and KeePass database | ✅ Yes |
 | **Prompt** | Always asks for password at connect time | ❌ No |
 | **None** | No password — relies on SSH keys or other auth methods | ❌ No |
 
@@ -5058,6 +5158,29 @@ Instead of storing passwords directly per-connection, you can use **Global Varia
 ---
 
 ## Security
+
+### Several Credential Backends
+
+You can use more than one password store at the same time, for example the system keyring for most connections and Bitwarden for a few, or two Bitwarden accounts (home and work) side by side. With one store nothing changes: every connection uses the **default** backend set in **Settings → Secrets**.
+
+- **For one connection:** with **Password Source** set to **Vault**, turn on **Use a Different Backend** and pick one under **Backend**. The default backend is selected first, so nothing changes until you pick another. **New Backend…**, the last entry, opens a three-step dialog: the type (the default backend's type is preselected) and the name, then that type's settings, then the sign-in command, the status check and **Create**. A Bitwarden account that has not signed in yet shows **Not signed in**, which is not an error: run the command shown on the last step once in a terminal. For KeePass the last step shows whether the database file chosen in the step before exists, and **Create** needs that file to be chosen. Off, the connection uses its group's backend, else the default; the switch's subtitle says which (for example *Using: Work vault, from group Servers*). Turning the switch off keeps the choice for when you turn it on again.
+- **For a group:** the same switch in **Edit Group → Identity** applies to every connection beneath it that does not choose its own, and to the group's own password.
+- **Managing them:** once a second backend exists, **Settings → Secrets → Backends…** lists them. There you can name the default and edit, add or remove the others. Removing one names the connections and groups that use it.
+
+Things to know:
+- **Bitwarden backends** each keep their own `bw` data directory (readable only by you), session and sync, so two accounts stay signed in at once. Sign one in once with the command its dialog shows (`BITWARDENCLI_APPDATA_DIR="…" bw login`), or enable the API key in it and press **Unlock**. Set **Bitwarden Server** for a self-hosted or EU account. They always run the `bw` command; the `bw serve` speed-up applies to the default backend only.
+- Secrets a backend keeps in the system keyring (master password, token, passphrase) are stored under their own entries. Removing the backend removes them, signs its Bitwarden account out on this computer and deletes its data directory. Passwords stored in the backend itself are never deleted.
+- Saving, loading, testing, renaming and deleting a password follow the connection's backend. When changing a connection’s backend or pasting a copy, RustConn checks the destination before saving the connection. An occupied destination leaves the original binding and both passwords unchanged; no clipboard copy is created. After a move, a password still used by another connection or group stays in the source. **Changing a group's backend moves no password.** To bring the saved passwords along, use **Move Saved Passwords…** in the group's dialog: pick the backend they are in, check the count and confirm. The count includes saved passwords owned by subgroups that follow this backend. A password not found there is skipped. RustConn checks the destinations before copying: if a destination already holds another record, or different entries would overwrite each other, no passwords are moved. RustConn copies all entries before removing any source password and keeps sources still used by another connection. RustConn lists the conflicting entries with their group paths. If both profiles lead to the same KeePass entry, RustConn leaves it in place. If the copy succeeds but RustConn cannot confirm removal from the source, it names the entry and both stores. This can happen when two accounts can access the same remote entry: RustConn does not delete it unless it can tell the records apart.
+- Backends are kept in `secret_backends.toml` next to `config.toml`. The choice of backend stays on this computer: it is not written to Cloud Sync files nor to native exports, and a `.rcn` import keeps the choice the file has. A connection that names a backend missing here (for example after a sync, or after removing it) shows a warning in its editor, uses the default backend for reading, saving and deleting its password, as if it had not chosen one, and says so in its editor; choose another backend there, or switch **Use a Different Backend** off, to end the warning.
+- The backend transfer in Settings → Secrets uses the default backend. `rustconn-cli` reads and writes a connection's password in its backend when it can open that type (KeePass, the system keyring, the encrypted file, `pass`), and refuses for the others rather than touch the default store.
+
+**Using an entry you already have (Bitwarden, 1Password, Passbolt, Proton Pass, `pass`, KeePass).** Normally RustConn keeps a connection's password in an entry of its own. To use one you already keep in the vault instead, open the connection, set **Password Source** to **Vault**, turn on **Use an Existing Vault Entry** and press **Entry → Choose…**: the login entries of the backend the connection uses (its own choice, else its group's, else the default) are listed with a search field (name, user or host). If a Bitwarden vault is locked, the list asks for its master password first; the other stores unlock outside RustConn (`op signin`, the GPG agent, the database password in Settings → Secrets), and the list says what failed when they are locked. The chosen entry's username fills an empty **Username** field. RustConn only reads that entry, it never changes, moves, renames or deletes it, also when the connection is renamed or changes backend. Turning the switch off shows the **Password** field again and keeps the entry for when you turn it back on. Choosing another backend clears the entry, since its entries belong to another account. Like the backend, the choice stays on this computer: Cloud Sync files and native exports leave it out. `rustconn-cli` does not read such entries: `secret get` and `secret set` refuse the connection with a message naming the entry.
+
+**Creating a connection from a vault entry.** When your password store lists its entries (Bitwarden, 1Password, Passbolt, Proton Pass, `pass` or a KeePass database), choose **New Connection from Vault Entry…** in the main menu or the sidebar's menu, next to **New Connection**. The connection editor opens with the vault's entries over it; with a group selected in the sidebar, the new connection goes in that group and the entries are those of the backend it uses. Pick an entry and the editor fills in the **Name** (the entry's title), the **Host**, **Port** and **Protocol** from its URL, and the **Username**, and sets the password to read from that entry. The URL's scheme picks the protocol: `ssh://`, `sftp://`, `rdp://`, `vnc://`, `spice://`, `telnet://`, `mosh://`, `winrm://`, and `http(s)://` for a Web connection; `ssh://admin@db01:2222` gives SSH to `db01` on port 2222 as `admin`. An entry without a scheme (`db01:22`, `user@host`) fills in host, port and user and leaves the protocol as it is. Everything stays editable before you press **Create**. In `pass`, the username and URL come from `user:`/`login:` and `url:` lines after the password. A store that lists no entries (the system keyring, the encrypted files) is named in a message instead.
+
+**Bitwarden organizations.** The list includes the entries of every organization and collection your account can reach. When there are any, each entry shows where it comes from (**Personal** or the organization's name), and a filter at the top shows all entries, the personal ones or one organization's. For an account in at least one organization, Bitwarden in **Settings → Secrets** (or in the dialog of a Bitwarden backend under **Backends…**) shows **Save In**, whose **Choose…** decides where RustConn creates the entries it saves: **Personal vault** (the default; only you see them) or an organization's collection, which everyone with access to that collection sees. The row appears once the vault is unlocked, since only then can RustConn see the organizations; a personal account never sees it. Changing it affects new entries only: an entry RustConn already saved stays where it is. Like the backend, the choice stays on this computer.
+
+**How Bitwarden reads passwords.** A connect reads the password from `bw`'s local copy of the vault and does not wait for `bw sync`, which downloads the whole vault and takes seconds on a large one. When the last sync is more than ten minutes old, one runs in the background after the read, one per account; only that account's next read waits for it, and it never runs while the vault is being unlocked. So: a password changed in another Bitwarden app is used once a sync has run. When a server refuses the old password, RustConn syncs before it asks again, so the retry uses the new one. An item created elsewhere shows up in the entry lists after the next sync. Once RustConn has found a connection's item, it remembers the item's id and reads that item alone next time instead of searching the vault.
 
 ### Choosing a Secret Backend
 
@@ -5559,10 +5682,10 @@ Note: Sidebar-scoped shortcuts (F2, Delete, Ctrl+E, Ctrl+D, Ctrl+C, Ctrl+V, Left
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+C | Copy |
+| Ctrl+Shift+C / Ctrl+Insert | Copy |
 | Ctrl+Alt+C | Copy Address (the active tab's connection) |
-| Ctrl+Shift+V | Paste |
-| Ctrl+Alt+E | Execute Snippet (opens the snippet picker for the focused terminal) |
+| Ctrl+Shift+V / Shift+Insert | Paste |
+| Ctrl+Shift+Z | Execute Snippet (opens the snippet picker for the focused terminal) |
 | Ctrl+Shift+F | Terminal Search |
 | Ctrl+W / Ctrl+Shift+W | Close Tab. While a terminal has focus, Ctrl+W goes to the shell and only Ctrl+Shift+W closes the tab. With no tab open, Ctrl+W closes the window; with a dialog open, it closes the dialog |
 | Ctrl+Tab / Ctrl+PageDown | Next Tab |
@@ -5575,7 +5698,13 @@ Note: Sidebar-scoped shortcuts (F2, Delete, Ctrl+E, Ctrl+D, Ctrl+C, Ctrl+V, Left
 | Ctrl+Shift+] | Next Prompt (shell integration) |
 | Ctrl+Scroll | Zoom in/out (font size) |
 | Ctrl+Plus / Ctrl+Minus | Zoom in/out (font size) |
-| Ctrl+0 | Reset zoom |
+| Ctrl+0 / Ctrl+* | Reset zoom |
+
+On macOS ⌘ works in place of Ctrl for the zoom keys and Ctrl+Scroll: ⌘+, ⌘−, ⌘0 and ⌘*.
+
+Ctrl+Insert and Shift+Insert belong to the terminal itself: they are not listed in Settings and cannot be rebound, and in an RDP, VNC or Web session they go to the remote side unchanged. Shift+Insert pastes the clipboard (what Ctrl+Insert and Ctrl+Shift+C copy) with the same multi-line confirmation as Ctrl+Shift+V; the primary selection is pasted with the middle mouse button.
+
+The terminal's right-click menu also has **Copy as HTML**: it copies the selection with its colours and styles (bold, foreground and background) so it keeps its look when pasted into a word processor, a mail or chat editor, or a web page, and offers the plain text too, so a paste into a plain-text editor gives the text as **Copy** does. It is not bound to a key.
 
 ### Terminal Keybinding Modes
 
@@ -5589,7 +5718,7 @@ RustConn uses VTE, which passes all keystrokes to the shell. Configure vim/emacs
 
 ### Shell Integration (Prompt Navigation)
 
-When the remote shell emits the OSC 133 semantic-prompt sequences, RustConn tracks
+When the remote shell reports each finished command, RustConn tracks
 where each prompt is and lets you move between them:
 
 - **Previous / Next Prompt** (Ctrl+Shift+[ and Ctrl+Shift+]) scroll the terminal to
@@ -5600,9 +5729,9 @@ where each prompt is and lets you move between them:
 
 Like the Command-finished monitoring mode (see
 [Terminal Activity Monitor](#terminal-activity-monitor)), this needs two
-things: RustConn built with VTE 0.78 or newer, and shell integration sourced on
-the *remote* side (most modern distributions ship it for bash/zsh/fish — e.g.
-`vte.sh`). Where either is missing the navigation keys are simply no-ops and no
+things: RustConn built with VTE 0.78 or newer, and a shell on the *server* that
+reports each finished command — `vte.sh`, which does not run over SSH, or the
+lines that **Copy** on the **Server Setup** row puts on the clipboard. Where either is missing the navigation keys are simply no-ops and no
 markers appear; nothing else changes.
 
 ### Split View

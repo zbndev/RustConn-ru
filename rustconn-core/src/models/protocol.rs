@@ -970,14 +970,47 @@ impl Default for ElevatedCredentials {
 const PASSWORD_WORDS: &str =
     "password|mot de passe|passwort|contraseña|senha|wachtwoord|пароль|hasło|heslo";
 
+/// The word for "password" in PAM's `Password: ` prompt in further languages
+/// sudo-rs is translated into (ro, bg, ka, zh_CN), accepted after a `[sudo…]`
+/// or `[su: …]` tag only.
+// ponytail: kept out of the bare su pattern, which has no tag to show what is
+// asking, so each word added there widens which program's bare prompt gets the
+// elevated password; zh_CN util-linux su (`密码： `) needs a custom prompt.
+// Merge into PASSWORD_WORDS, and accept U+FF1A there, if the bare form should
+// answer them too.
+const TAGGED_ONLY_PASSWORD_WORDS: &str = "parola|парола|პაროლი|密码";
+
+/// A sudo-rs prompt: the tag `tag` (a regex) in brackets, then the word for
+/// "password" and a colon, `:` or the full-width U+FF1A.
+fn tagged_prompt_pattern(tag: &str) -> String {
+    format!(
+        r"^\[{tag}\] (?i:{PASSWORD_WORDS}|{TAGGED_ONLY_PASSWORD_WORDS})\b[^:]*[:\x{{FF1A}}]\s*$"
+    )
+}
+
 impl ElevatedCredentials {
     /// The pattern for a `sudo` password prompt in any of those languages.
     ///
     /// The `[sudo]` tag is never translated; the words after it are
     /// (`[sudo] Mot de passe de user :`, `[sudo] Passwort für user:`). It must start
     /// with the word for "password", and may carry a space before the colon.
+    ///
+    /// sudo-rs, the default `sudo` from Ubuntu 25.10, writes a context in the
+    /// tag: `[sudo: authenticate] Password: `. The context is translated
+    /// (`[sudo: authentifizieren]`, `[sudo: 验证]`), so it may be letters of any
+    /// script and spaces; the same word is required after the tag. Chinese PAM
+    /// ends the prompt with the full-width colon U+FF1A (`密码： `), which is
+    /// accepted in place of `:`.
     pub(crate) fn sudo_prompt_pattern() -> String {
-        format!(r"^\[sudo\] (?i:{PASSWORD_WORDS})\b[^:]*:\s*$")
+        tagged_prompt_pattern(r"sudo(?:: [\p{L} ]+)?")
+    }
+
+    /// The pattern for the password prompt of sudo-rs's `su`, which writes it
+    /// the way sudo-rs's `sudo` does: `[su: authenticate] Password: `, the
+    /// context translated (`[su: 验证] 密码： `). The context is required, as
+    /// no `su` prints a bare `[su]` tag.
+    fn su_rs_prompt_pattern() -> String {
+        tagged_prompt_pattern(r"su: [\p{L} ]+")
     }
     /// Returns the default privilege-escalation prompt patterns.
     ///
@@ -991,6 +1024,8 @@ impl ElevatedCredentials {
             // `user@host's password:` does not match. French typography puts a
             // space before the colon, hence `\s*:`.
             format!(r"^(?i:{PASSWORD_WORDS})\s*:\s*$"),
+            // su from sudo-rs prints `[su: authenticate] Password: `.
+            Self::su_rs_prompt_pattern(),
             // doas prints `doas (user@host) password:`.
             r"^doas \([^)]+\) password:\s*$".to_string(),
             // Cisco-style enable prompt on network equipment.
@@ -4025,6 +4060,7 @@ impl ZeroTrustProviderConfig {
         match provider {
             ZeroTrustProvider::Generic => Self::Generic(GenericZeroTrustConfig {
                 command_template: command.unwrap_or_default().to_string(),
+                keep_shell_open: false,
             }),
             ZeroTrustProvider::AwsSsm => Self::AwsSsm(AwsSsmConfig {
                 target: field1.unwrap_or_default().to_string(),
@@ -4071,6 +4107,7 @@ impl ZeroTrustProviderConfig {
                 // OCI Bastion not in wizard (too many fields) — use Generic fallback
                 Self::Generic(GenericZeroTrustConfig {
                     command_template: command.unwrap_or_default().to_string(),
+                    keep_shell_open: false,
                 })
             }
         }
@@ -4225,6 +4262,12 @@ pub struct GenericZeroTrustConfig {
     /// Not processed for RustConn placeholders (`{host}`, `{user}`, `{port}`);
     /// shell syntax (variables, pipes, quoting) applies as-is.
     pub command_template: String,
+    /// Run the command in a local shell that stays open once the command has
+    /// finished, so the user can keep working in the tab (one-shot commands
+    /// such as `aws sso login`). Off by default, which ends the tab with the
+    /// command; older configurations without the field read as off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_shell_open: bool,
 }
 
 /// Default shell for Kubernetes connections
@@ -4452,12 +4495,32 @@ mod zerotrust_tests {
     }
 
     #[test]
+    fn generic_keep_shell_open_is_backward_compatible() {
+        let old: GenericZeroTrustConfig =
+            serde_json::from_str(r#"{"command_template":"az login"}"#).expect("old config");
+        assert!(!old.keep_shell_open);
+        assert!(
+            !serde_json::to_string(&old)
+                .expect("ser")
+                .contains("keep_shell")
+        );
+        let on = GenericZeroTrustConfig {
+            command_template: "az login".into(),
+            keep_shell_open: true,
+        };
+        let back: GenericZeroTrustConfig =
+            serde_json::from_str(&serde_json::to_string(&on).expect("ser")).expect("de");
+        assert_eq!(back, on);
+    }
+
+    #[test]
     fn test_generic_build_command() {
         let config = ZeroTrustConfig {
             provider: ZeroTrustProvider::Generic,
             provider_config: ZeroTrustProviderConfig::Generic(GenericZeroTrustConfig {
                 command_template: "ssh -o ProxyCommand='nc -x proxy:1080 %h %p' user@host"
                     .to_string(),
+                keep_shell_open: false,
             }),
             custom_args: vec![],
         };

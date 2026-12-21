@@ -2310,11 +2310,17 @@ impl SplitViewBridge {
         // welcome (and therefore the whole window) to their combined width
         // (#204). A flow box reports a single-button minimum width, letting the
         // window shrink down to what the header bar needs.
+        //
+        // Homogeneous: GTK 4.14 (Ubuntu 24.04) under-measures
+        // a non-homogeneous FlowBox that is centred, so the pills wrapped one per
+        // line into a height measured for one line and spilled over the Features
+        // and Keyboard Shortcuts columns below. Equal-width pills measure the
+        // same on every GTK version.
         let actions = gtk4::FlowBox::builder()
             .max_children_per_line(3)
             .min_children_per_line(1)
             .selection_mode(gtk4::SelectionMode::None)
-            .homogeneous(false)
+            .homogeneous(true)
             .column_spacing(12)
             .row_spacing(12)
             .halign(gtk4::Align::Center)
@@ -2341,6 +2347,7 @@ impl SplitViewBridge {
             .build();
         actions.insert(&import_btn, -1);
 
+        crate::dialogs::widgets::make_flow_box_layout_only(&actions);
         content.append(&actions);
 
         // Feature / shortcut / extras groups in a GtkFlowBox: three columns when
@@ -2364,6 +2371,7 @@ impl SplitViewBridge {
         columns.insert(&Self::build_welcome_features_column(), -1);
         columns.insert(&Self::build_welcome_shortcuts_column(), -1);
         columns.insert(&Self::build_welcome_extras_column(), -1);
+        crate::dialogs::widgets::make_flow_box_layout_only(&columns);
         content.append(&columns);
 
         // Hint at the bottom. Wrap it: a non-wrapping GtkLabel reports its full
@@ -2455,16 +2463,18 @@ impl SplitViewBridge {
             .title(i18n("Keyboard Shortcuts"))
             .build();
 
-        // Keys come from the live accelerators, so a rebinding in Settings shows
-        // here on the next window. An action without a key shows no key label.
-        let shortcuts: [(&str, String); 10] = [
+        // Keys come from the live accelerators. They are read each time the row
+        // is shown, not when it is built: the first window, and its welcome, is
+        // built before the application registers its accelerators, so reading
+        // them here showed no keys at all. Reading on map also picks up a
+        // rebinding made in Settings. An action without a key shows no label.
+        let shortcuts: [(&str, String); 9] = [
             ("win.new-connection", i18n("New connection")),
             ("win.quick-connect", i18n("Quick Connect")),
             ("win.command-palette", i18n("Command Palette")),
             ("win.local-shell", i18n("Local Shell")),
             ("win.search", i18n("Search")),
-            ("win.split-horizontal", i18n("Split Down")),
-            ("win.split-vertical", i18n("Split Right")),
+            ("win.split-vertical", i18n("Split vertical / horizontal")),
             ("win.toggle-passthrough", i18n("Disable shortcuts")),
             ("win.import", i18n("Import connections")),
             ("win.settings", i18n("Settings")),
@@ -2472,17 +2482,35 @@ impl SplitViewBridge {
 
         for (action, description) in &shortcuts {
             let row = adw::ActionRow::builder().title(description).build();
-            let Some(combo) = crate::i18n::accel_label(action) else {
-                shortcuts_group.add(&row);
-                continue;
-            };
             let label = gtk4::Label::builder()
-                .label(&combo)
                 // A key combo must never wrap character-by-character (#204);
                 // keep it on one line and let the row title take the slack.
                 .wrap(false)
                 .css_classes(["dim-label", "monospace"])
                 .build();
+            let show_keys = {
+                let action = *action;
+                move |label: &gtk4::Label| {
+                    let combo = crate::i18n::accel_label(action);
+                    let combo = if action == "win.split-vertical" {
+                        split_shortcuts(combo, crate::i18n::accel_label("win.split-horizontal"))
+                    } else {
+                        combo
+                    };
+                    label.set_label(combo.as_deref().unwrap_or_default());
+                    label.set_visible(combo.is_some());
+                }
+            };
+            show_keys(&label);
+            // On the row: a hidden label is never mapped, so it would not hear it.
+            row.connect_map({
+                let label = label.downgrade();
+                move |_| {
+                    if let Some(label) = label.upgrade() {
+                        show_keys(&label);
+                    }
+                }
+            });
             row.add_suffix(&label);
             #[cfg(target_os = "macos")]
             row.set_height_request(36);
@@ -3300,6 +3328,44 @@ fn broadcast_targets(source: Uuid, displayed: &[Uuid], excluded: &HashSet<Uuid>)
         .collect()
 }
 
+fn split_shortcuts(vertical: Option<String>, horizontal: Option<String>) -> Option<String> {
+    match (vertical, horizontal) {
+        (Some(a), Some(b)) => {
+            if let (Some((prefix, _)), Some((other, key))) =
+                (a.rsplit_once('+'), b.rsplit_once('+'))
+                && prefix == other
+                && !key.is_empty()
+            {
+                return Some(format!("{a}/{key}"));
+            }
+            Some(format!("{a} / {b}"))
+        }
+        (a, b) => a.or(b),
+    }
+}
+#[cfg(test)]
+mod welcome_tests {
+    use super::split_shortcuts;
+    #[test]
+    fn split_keys_follow_both_bindings() {
+        for (a, b, expected) in [
+            (
+                Some("Ctrl+Shift+S"),
+                Some("Ctrl+Shift+H"),
+                Some("Ctrl+Shift+S/H"),
+            ),
+            (Some("Alt+S"), Some("Ctrl+H"), Some("Alt+S / Ctrl+H")),
+            (Some("F4"), None, Some("F4")),
+            (None, Some("F5"), Some("F5")),
+            (None, None, None),
+        ] {
+            assert_eq!(
+                split_shortcuts(a.map(str::to_owned), b.map(str::to_owned)).as_deref(),
+                expected
+            );
+        }
+    }
+}
 #[cfg(test)]
 mod broadcast_target_tests {
     use std::collections::HashSet;
