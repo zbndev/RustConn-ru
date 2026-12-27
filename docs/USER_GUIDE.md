@@ -1,6 +1,6 @@
 # RustConnRu User Guide
 
-**Version 0.29.0** | GTK4/libadwaita Connection Manager for Linux and macOS
+**Version 0.30.1** | GTK4/libadwaita Connection Manager for Linux and macOS
 
 RustConn is a modern connection manager designed for Linux with Wayland-first approach, and it also runs on macOS. It supports SSH, RDP, VNC, SPICE, MOSH, SFTP, Telnet, WinRM, Serial, Kubernetes, Web protocols and Zero Trust integrations through a native GTK4/libadwaita interface.
 
@@ -89,6 +89,7 @@ Snap-specific notes describe the [upstream package](SNAP.md), not a RustConnRu r
     - [SSH Key Inheritance](#ssh-key-inheritance)
     - [Credential Resolution](#credential-resolution)
 11. [Security](#security)
+    - [App Lock](#app-lock)
     - [Secret Backends](#choosing-a-secret-backend)
     - [Credential Hygiene](#credential-hygiene)
     - [Network Security](#network-security)
@@ -223,19 +224,20 @@ The key button in the sidebar's bottom toolbar shows the state of the secret bac
 
 | State | Icon | Colour | Click |
 |---|---|---|---|
-| Unlocked | key | green | opens the backend's password manager |
+| Unlocked | open padlock | green | opens the backend's password manager |
 | Ready (a backend with no lock, such as the system keyring) | key | none | opens the backend's password manager |
 | Locked | closed padlock | orange | opens the unlock dialog |
 | Needs setup (not signed in, no database file) | warning triangle | orange | opens Settings, Secrets |
 | Unavailable (not installed, not answering) | error | red | opens Settings, Secrets |
-| Unlocking or checking | key or loading | dimmed | nothing |
-| Turned off | key | dimmed | opens Settings, Secrets |
+| Unlocking | loading | dimmed | nothing |
+| Checking | circular arrows | dimmed | nothing |
+| Turned off | circle with a line through it | dimmed | opens Settings, Secrets |
 
 The password manager that opens is KeePassXC or GNOME Secrets for the KeePass backend (in Flatpak, KeePassXC on the host through `flatpak-spawn`), Seahorse or GNOME Settings for the system keyring, the Bitwarden web vault for Bitwarden, and the 1Password app for 1Password.
 
 A backend that is locked because you chose not to store its password (Bitwarden, a KeePass database, the portable file) is a normal state, not a fault, so RustConn does not show a banner for it. The password is asked for when a connection needs it, or when you click the button. A password you stored in the system keyring or the encrypted file is used without asking, and the button then shows the backend as unlocked.
 
-When you have more than one backend (see Several credential backends), the button shows the most urgent state among the default backend and the backends your connections and groups use, and names that backend in its tooltip. Clicking it opens a list of those backends with their state, an **Unlock** button on each locked one, **Open password manager** and **Backend settings…**. With one backend there is no list.
+When you have more than one backend (see Several credential backends), the button shows the most urgent state among the default backend and the backends your connections and groups use, and names that backend in its tooltip. Clicking it opens a list of those backends with their state, an **Unlock** button on each locked one, **Open Password Manager** and **Backend Settings…**. With one backend there is no list.
 
 #### Unlocking in context
 
@@ -291,6 +293,7 @@ The footer has **Advanced…** (the full connection editor), **Import Connection
 Adaptive form based on the selected protocol:
 - Host, Port, Username (for network protocols)
 - Jump Host dropdown for SSH tunneling (SSH, MOSH, SFTP, RDP, VNC, SPICE)
+- Group: the group the connection is saved in, **(Root)** for none. It starts on the group selected in the sidebar, or the group of the selected connection; type to search the list
 - Device and Baud Rate (Serial)
 - Context, Namespace, Pod, Container (Kubernetes)
 - Provider-specific fields (Zero Trust)
@@ -308,6 +311,8 @@ Click **Advanced…** at any step to open the full connection editor with all en
 ### Full Connection Editor (Ctrl+Shift+N)
 
 The full editor provides access to all connection options. **Cancel** closes it, **Create** (**Save** when editing) stores the connection, and Enter in the Name, Host, Username, Domain or Tags field does the same. Closing with Escape, **Cancel** or the close gesture after an edit asks **Discard Changes?**.
+
+**Search:** the magnifier button in the header (or Ctrl+F) opens a search bar. Enter jumps to the first matching row, shows its page, opens the group around it and focuses it; Enter again goes to the next match. Rows of other protocols and hidden rows are not searched.
 
 **Basic Tab:**
 - Name, Host, Port
@@ -588,7 +593,8 @@ prompts emit without a leading "Press".
 > `REMOTE HOST IDENTIFICATION HAS CHANGED` warning. A changed key is exactly what a
 > man-in-the-middle attack looks like, so RustConn never auto-accepts it — resolve a
 > legitimate key rotation by hand (`ssh-keygen -R <host>`) so the decision stays
-> explicit.
+> explicit. A Proxmox VE folder refresh asks in a dialog whether to remove the old
+> key (see *Dynamic Folders*); it still never accepts the new one.
 
 **Variable Substitution in Responses:**
 
@@ -803,7 +809,7 @@ pass show servers/web-01
 
 ### Quick Connect (Ctrl+Shift+Q)
 
-Temporary connection without saving:
+Temporary connection without saving. Open it with Ctrl+Shift+Q, from the main menu, from the sidebar menu, or with the optional header button (**Settings ▸ Interface ▸ Window ▸ Show Quick Connect button in header**):
 - Supports SSH, RDP, VNC, Telnet
 - Optional template selection for pre-filling
 - Password field for RDP/VNC
@@ -821,7 +827,7 @@ The right-click menu shows each item's shortcut at the right. The sidebar keys b
 | Edit | Ctrl+E or right-click → Edit |
 | Rename | F2 or right-click → Rename |
 | Duplicate | Ctrl+D or right-click → Duplicate |
-| Duplicate via Wizard | Right-click → Duplicate via Wizard… — opens the wizard filled in with the connection's name, host, port, user, domain, icon, jump host, SSH authentication method and key file, and the Serial, Kubernetes, Zero Trust and Web fields. Other settings (port forwards, automation, tags) are not copied: use **Duplicate** for a full copy |
+| Duplicate via Wizard | Right-click → Duplicate via Wizard… — opens the wizard filled in with the connection's name, group, host, port, user, domain, icon, jump host, SSH authentication method and key file, and the Serial, Kubernetes, Zero Trust and Web fields. Other settings (port forwards, automation, tags) are not copied: use **Duplicate** for a full copy |
 | Duplicate as a numbered range | Right-click → Duplicate as Range… — `host[02-10]` creates `host02` … `host10`, and `host[2-10]` creates `host2` … `host10`. *Host Pattern* fills in by itself when the host contains the connection's name; otherwise enter one such as `10.0.0.[2-10]`. Up to 256 at a time; names that already exist are skipped |
 | Copy/Paste | Ctrl+C / Ctrl+V (sidebar focus) or Menu → Copy/Paste Connection |
 | Delete | Delete key or right-click → Delete (moves to Trash) |
@@ -903,6 +909,28 @@ When a connection fails before it has a session tab, RustConn opens a tab for th
 - Sessions that already have a tab keep it when they fail, as before: an SSH or Telnet tab shows what the client printed and the Reconnect banner, and a VNC tab shows **Connection error**.
 - An RDP server that refuses the password gets no failure tab: RustConn asks for the password again instead.
 - The sidebar still marks a failed connection, and History still records the attempt.
+
+### Refresh Credentials and Reconnect
+
+RustConn keeps the credentials it resolved for a connection for a few minutes, so a reconnect does not ask the vault again. When the password changed on the server and in your vault, choose **Refresh Credentials and Reconnect** to make the next attempt read the vault again: in the connection's context menu under **Troubleshoot** (for a connection with no live session), or in the right-click menu of a disconnected tab. RustConn drops its cached copy of that connection's credentials and connects through the normal credential resolution, so a locked vault asks to be unlocked as usual. Other connections keep their cache, apart from one extra vault lookup. The saved connection is not changed, and the log records only that a refresh happened, never a user name or a secret.
+
+### Diagnose Connection
+
+When a connection will not open, **Diagnose Connection…** looks for the reason. Open it from **Troubleshoot ▸ Diagnose Connection…** in a connection's right-click menu, from the right-click menu of a tab, or from the **Diagnose** button of Connection Details. The same checks run from a terminal as [`rustconn-cli diagnose`](CLI_REFERENCE.md#diagnose--find-out-why-a-connection-does-not-work).
+
+The run starts when the dialog opens and does not block the main window. It goes through five steps, each an expander that opens by itself when it holds a warning or a failure, and the verdict sits above them in one sentence with the next thing to do:
+
+1. **Configuration**: the host and port, the jump hosts and where they are set, and settings that a probe cannot see through (ProxyCommand, RD Gateway, SOCKS).
+2. **Required components**: the client program the protocol needs and how to install it for the way RustConn was installed.
+3. **Credentials**: where the credentials come from. A vault is only asked whether it is reachable and has an entry; no password is read, and a credential script is never run.
+4. **Local checks**: DNS, `known_hosts`, and for SSH the key file and the agent.
+5. **Route checks**: a dial to the target and the first bytes it sends, or the first jump host and then the target through it, in batch mode, which never sends a password.
+
+A failed check does not stop the run, so everything that is wrong is listed; a check that needs what a failed one did not give is skipped and says so. Every row names its outcome in words as well as an icon. Diagnosing changes nothing: no connection, `known_hosts`, vault entry or setting. If a vault is locked or the connection has a problem you can fix in place, the dialog offers **Unlock** and **Edit Connection**.
+
+- **Cancel**, or closing the dialog, stops the run; the button reads "Cancelling…" until it has stopped. A client program that hangs on `--version` is given 3 seconds.
+- **Run Again** repeats the checks, for example after you start the VPN.
+- **Copy Report** copies the report as English text. By default it is safe to paste into an issue: hosts are called `target` and `jump-1`, and it holds no user name, path or identifier. The switch **Include host names and details** adds host names and key file names to the report; it still holds no user name, path or secret.
 
 ### Auto-reconnect on Session Failure
 
@@ -2499,7 +2527,7 @@ rustconn-cli update "My RDP" --window-mode external
 `remember_window_position` (save the external window's geometry between sessions, RDP only) is read from `connections.toml` and has no field in the dialog or the CLI.
 
 **Notes:**
-- Fullscreen mode maximizes the RustConn window, not the remote desktop. Use F11 to toggle true fullscreen of the entire application. In fullscreen the application header bar and the tab bar are hidden, for every kind of session, so the session gets the space they took; they reappear when you leave fullscreen, however you entered it — the F11 shortcut, the menu toggle, or a window-manager fullscreen. To reach them without leaving fullscreen, move the pointer to the very top edge of the screen: the header and the tab bar slide in together over the session, without resizing it, and slide away a moment after the pointer moves back down. They stay while a header menu or a tab's context menu is open, or while you drag a tab. Switching tabs (for example with Ctrl+Page Up/Down) shows them for about a second and a half, and F10 opens the main menu. The sidebar stays as it is — hide it with F9 for more room. Banners that need your attention, such as an active group broadcast or a request to touch your hardware key, remain visible in fullscreen. While fullscreen the header also carries a **Leave Fullscreen** button at its right end — the counterpart of the Restore button on Remote Desktop Connection's connection bar. On a touch screen without a keyboard there is no hover, so leaving fullscreen needs F11.
+- Fullscreen mode maximizes the RustConn window, not the remote desktop. Use F11 to toggle true fullscreen of the entire application. In fullscreen the application header bar and the tab bar are hidden, for every kind of session, so the session gets the space they took; they reappear when you leave fullscreen, however you entered it — the F11 shortcut, the menu toggle, or a window-manager fullscreen. To reach them without leaving fullscreen, move the pointer to the very top edge of the screen: the header and the tabs slide in together over the session, without resizing it, and slide away a moment after the pointer moves back down. On a window wider than 600 sp they come as one row, the tabs between the sidebar button and the session buttons, as in compact mode (see **Compact interface** under Settings ▸ Interface); on a narrower one the tabs are a second row under the header. On macOS the row starts below the title bar macOS slides down at the same moment, so the tabs stay in view, and leaving the window through the top of the screen, or into the macOS menu bar, brings the row down too. The **Keep Header Bar Visible** toggle (a pin) next to **Leave Fullscreen** keeps the header and tabs shown until you turn it off; while it is on, the session starts below them instead of under them. RustConn remembers it until you quit. They stay while a header menu or a tab's context menu is open, or while you drag a tab. Switching tabs (for example with Ctrl+Page Up/Down) shows them for about a second and a half, and F10 opens the main menu. The sidebar is hidden in fullscreen too. The sidebar button in the header, or F9, opens it over the session, which keeps its size; it closes when you click beside it, press Escape, or pick a tab or a connection (a connection that asks for a password closes it once the session starts, so a cancelled prompt leaves it open), but not when a session reconnects or opens by itself, and it returns to its place when you leave fullscreen. Banners that need your attention, such as an active group broadcast or a request to touch your hardware key, remain visible in fullscreen. While fullscreen the header also carries **Minimize** and **Leave Fullscreen** buttons at its right end - the counterparts of those on Remote Desktop Connection's connection bar (macOS does not minimize a fullscreen window, so only Leave Fullscreen is there). A session in its own window works the same way: its header slides in at the top edge with the same buttons. On a touch screen without a keyboard there is no hover, so leaving fullscreen needs F11.
 - External Window mode for VNC requires an external VNC viewer installed (TigerVNC, vncviewer, gvncviewer, or similar). If no viewer is found, a toast notification shows the install hint.
 - External Window mode for RDP uses FreeRDP. The Flatpak bundles the SDL3 client and the snap the X11 client (`xfreerdp3`) — no separate installation needed. On native installs, RustConn auto-detects the installed FreeRDP clients in priority order: on a Wayland session `sdl-freerdp3` > `sdl-freerdp` > `xfreerdp3` > `xfreerdp` > `wlfreerdp3` > `wlfreerdp` (the deprecated `wlfreerdp` last), on an X11 session the `xfreerdp*` clients first. `rustconn-cli connect` uses the same order and the connection's pinned client.
 - The VNC protocol tab also has its own **Client Mode** (Embedded/External) setting. When the window mode is External, it takes precedence over the protocol-level Client Mode.
@@ -2511,7 +2539,7 @@ rustconn-cli update "My RDP" --window-mode external
 - **Switch** — Click tab or Ctrl+Tab / Ctrl+Shift+Tab
 - **Close** — Click X or press Ctrl+Shift+W (Ctrl+W also works when no terminal has focus; in a terminal it goes to the shell)
 
-- **Closing a connected tab asks first** — closing a tab whose session is connected (X, middle-click, the Tab Overview's close button, **Close Tab…** in the tab menu, Ctrl+Shift+W, or Ctrl+W when no terminal has focus) shows **Close Connected Tab?** with the session's name. **Cancel** is the default and the Escape answer, so an Enter typed into a password prompt keeps the session; **Close Tab** ends it. Nothing changes until you answer. The dialog shows no terminal text. A terminal session counts as connected from the first text its client prints, so a host-key question or a `Password:` prompt already counts, and so does an error line such as "Could not resolve hostname" until the client exits a moment later. An RDP or VNC session counts from its first frame, a Web page once the browser starts to show it. A tab that is still connecting, a disconnected one (the Reconnect banner), a local shell and a close RustConn makes itself (**Disconnect** in the sidebar, scripts, clusters, a session that ends by itself) close without asking, and a tab hosting a split keeps its own three-answer dialog. **Close Others**, **Close to the Left**, **Close to the Right**, **Close All Tabs** and **Close All Ungrouped** ask once for the whole batch when it holds a connected tab, in the same dialog as the split-view warning. Turn the question off with **Confirm before closing a connected tab** in **Settings → Interface → Window** (on by default, also for an existing configuration). The same question, rule and setting apply to a detached session window (its X button and Ctrl+W) and to a session group window (a tab's X, middle-click and Ctrl+W, and closing a window that holds a single connected session); a group window with two or more sessions keeps its **Close this window?** question, and moving a session back to the main window, closing the application and a session that ended never ask
+- **Closing a connected tab asks first** — closing a tab whose session is connected (X, middle-click, the Tab Overview's close button, **Close Tab…** in the tab menu, Ctrl+Shift+W, or Ctrl+W when no terminal has focus) shows **Close Connected Tab?** with the session's name. **Cancel** is the default and the Escape answer, so an Enter typed into a password prompt keeps the session; **Close Tab** ends it. Nothing changes until you answer. The dialog shows no terminal text. A terminal session counts as connected from the first text its client prints, so a host-key question or a `Password:` prompt already counts, and so does an error line such as "Could not resolve hostname" until the client exits a moment later. An RDP or VNC session counts from its first frame, a Web page once the browser starts to show it. A tab that is still connecting, a disconnected one (the Reconnect banner), a local shell sitting at its prompt and a close RustConn makes itself (**Disconnect** in the sidebar, scripts, clusters, a session that ends by itself) close without asking, and a tab hosting a split keeps its own three-answer dialog. **Close Others**, **Close to the Left**, **Close to the Right**, **Close All Tabs** and **Close All Ungrouped** ask once for the whole batch when it holds a connected tab, in the same dialog as the split-view warning. A local shell that is running a command (a build, `sleep`, an editor, a nested shell) asks too, with **Close Terminal With a Running Task?** naming the program (not its arguments); an idle shell closes silently, and a job left in the background with `&` does not count. The running-task check reads the terminal's foreground process group, so it needs no extra permission in Flatpak or Snap; on macOS the program name is not shown. Turn the question off with **Confirm before closing a connected tab** in **Settings → Interface → Window** (on by default, also for an existing configuration; it covers local shells too). The same question, rule and setting apply to a detached session window (its X button and Ctrl+W) and to a session group window (a tab's X, middle-click and Ctrl+W, and closing a window that holds a single connected session); a group window with two or more sessions keeps its **Close this window?** question, and moving a session back to the main window, closing the application and a session that ended never ask
 - **Reorder** — Drag tabs
 - **Tab Overview** — Click the grid icon (▦) at the right end of the tab bar, or press **Ctrl+Shift+O**, to open a full-screen grid view of all open tabs. Useful when you have many tabs open and need to visually locate a session. Click any thumbnail to switch to it.
 - **Tab Switcher** — Press **Ctrl+%** (or open Command Palette with **Ctrl+P** and type `%`) to fuzzy-search across all open tabs by name. Results show protocol type and tab group. Select and press Enter to switch instantly.
@@ -2544,7 +2572,7 @@ Embedded viewers adapt to narrow panels: the RDP and VNC toolbar moves its butto
 
 Each occupied pane can be acted on in two ways. First, when the connection-name **headers** are shown (the default), right-click the pane's **header** for a context menu — **Reconnect** (only once the session has ended), **Move to Own Tab** (returns the session to its own tab without closing it; not on the pane of the split's owner, where it would do what **Remove Split** does), **Move to New Window**, **Remove Split**, and **Close Pane** — and on a touchscreen, long-press the header for the same menu. Closing this way takes two deliberate steps (open the menu, pick Close), so it is not second-guessed with a confirmation. The menu lives on the header rather than the pane body on purpose: a terminal or remote-desktop pane handles its own right-click (a terminal's Copy/Paste menu, for example), so putting the pane menu on the body would either fight that menu or suppress it. Second — independently of the headers — each occupied pane shows a small arrow indicator (◂) at the top-right corner; hovering or clicking it reveals **Move to Own Tab** and **Close**, and the buttons hide after a short delay. Because this hover reveal is a single easy-to-mis-click gesture, **Close** here first asks for confirmation before disconnecting a live session. The header labels and the hover corner buttons each have their own switch and do not hide one another — the small arrow stays available whether or not the names are shown. If you find the hover arrow distracting, turn it off entirely with **Settings ▸ Interface ▸ Window ▸ Hide hover controls in split panes** (off by default); with it hidden, the header context menu and the sidebar connection menu still provide close and detach.
 
-A session whose **Session Toolbar** / **Navigation Toolbar** is switched off is still reachable: through the header's right-click menu when headers are shown, and through the hover corner buttons, which are always present. Either way the split-view actions (Move to Own Tab / Close) are part of the split infrastructure, not the session toolbar, so turning the toolbar off never leaves a pane with no way out. You can also act on a pane **from the sidebar**: right-click the connection and use **Move to Own Tab** (shown as **Remove Split** on the split's owner, which it collapses), **Move to New Window** (pops the pane out of the split and into its own window in one step), or **Disconnect**.
+A session whose **Session Toolbar** / **Navigation Toolbar** is switched off is still reachable: through the header's right-click menu when headers are shown, and through the hover corner buttons, which are always present. Either way the split-view actions (Move to Own Tab / Close) are part of the split infrastructure, not the session toolbar, so turning the toolbar off never leaves a pane with no way out. You can also act on a pane **from the sidebar**: right-click the connection and use **Move to Own Tab** (shown as **Remove Split** on the split's owner, which it collapses), **Move to New Window** (pops the pane out of the split and into its own window in one step), or **Disconnect**, which is at the top level of the menu and at the end of its **Session** page.
 
 **Connection name labels** — each split pane shows a compact colored header at the top with the connection name and protocol, making it easy to identify which pane belongs to which connection at a glance — especially useful with 3 or more panes side by side. This is **on by default** for new installations and is switched with **Settings ▸ Interface ▸ Window ▸ Show connection name in split panes**; an existing configuration keeps the value it already stores. The header color matches the panel's indicator color, and in compact mode it shrinks automatically. The header also doubles as the drag handle for moving a pane (see **Move between splits** above).
 
@@ -2555,14 +2583,14 @@ A session can be moved out of the main window into a window of its own — usefu
 - **Detach** — Right-click a tab → **Move to New Window**, or press **Ctrl+Shift+M**. The tab leaves the main window and the session appears in its own window, focused and ready for input. You can also detach straight from the **sidebar**: right-click the connection → **Move to New Window**. From the sidebar this works even on a session that is currently in a split pane or sitting in a background tab — a split pane is popped out of the split first and then moved to its own window, in one step.
 - **Attach** — Click the restore button in the detached window's header bar (**Move to Main Window**), or press **Ctrl+Shift+M** again while that window has focus. The session returns to a tab with the same title, icon, tab group, and color it had before, and the now-empty window closes.
 - **Drag a tab** — Drag a tab out of the tab bar and drop it where no RustConn window is: a new window opens with that session in a tab. Drop it anywhere on another RustConn window — its tab bar, its title or its content — to move it there: at the place you drop it on the tab bar, last otherwise. This works from the main window to a tabbed window (one opened this way, or a [cluster opened in its own window](#clusters)), back to the main window, and between two tabbed windows, also with the only tab of a window, whose window then closes. The session is handed over as with **Move to New Window**, so nothing reconnects. A tab dropped into a window with **Tab Broadcast** on turns that broadcast off. A tab that cannot leave the main window (a split tab, an external viewer) stays where it was and the reason is shown. If you let go of a tab by mistake outside every window, drag it back from the new window.
-- **Tab menu in a tabbed window** — Right-click a tab in a tabbed window (one opened by dragging a tab out, or a [cluster opened in its own window](#clusters)) for a short form of the main window's tab menu: **Rename Tab…**, **Activity Monitor ▸**, **Duplicate Tab**, **Copy ▸**, and for a terminal tab also **Save Output…**, **Terminal Theme…**, **Record Script…** (or **Stop Script Recording**) and **Share Session (read-only)** (or **Stop Sharing**), as in [#460](https://github.com/totoshko88/RustConn/issues/460). Every item acts on the tab you right-clicked, not on the selected one. **Duplicate Tab** opens the new session in the main window, which is brought to the front. **Copy ▸** lists the right-clicked tab's connection fields. Pinning, tab groups, tab broadcast, splits and the close variants belong to the main window's tab list and are not offered here.
+- **Tab menu in a tabbed window** — Right-click a tab in a tabbed window (one opened by dragging a tab out, or a [cluster opened in its own window](#clusters)) for a short form of the main window's tab menu: **Rename Tab…**, **Activity Monitor ▸**, **Duplicate Tab**, **Copy ▸**, and for a terminal tab also **Save Output…**, **Terminal Theme…**, **Record Script…** (or **Stop Script Recording**) and **Share Session (read-only)** (or **Stop Sharing**), as in [#460](https://github.com/totoshko88/RustConn/issues/460). Every item acts on the tab you right-clicked, not on the selected one. **Duplicate Tab** opens the new session in a tab next to it, in the same window; the main window comes to the front while the session starts, because that is where a password is asked. An SFTP connection's new session stays in the main window. **Copy ▸** lists the right-clicked tab's connection fields. Pinning, tab groups, tab broadcast, splits and the close variants belong to the main window's tab list and are not offered here.
 - **Choose a monitor** — With two or more monitors connected, the tab menu also offers one **Move to New Window on Monitor N** item per monitor (for example "Monitor 2 (DP-1)"), listed flat below **Move to New Window**, not in a submenu. The window opens fullscreen on the chosen monitor, because Wayland does not let an application place a window at specific coordinates, and a toast tells you to press **F11** to leave fullscreen. With a single monitor these items are not shown.
 
 **Supported sessions:** everything RustConn renders itself — terminal sessions (SSH, Local Shell, Telnet, Serial, Kubernetes, MOSH, Zero Trust, and SFTP in mc mode) plus embedded RDP, embedded VNC, and embedded Web.
 
 **Not offered for:** sessions handed to an external viewer (SPICE, or RDP/VNC in External Window mode), which already run in their own operating-system window. On a **split tab** the tab menu's **Move to New Window** is hidden (a session in a split cannot be detached while the split stands); remove the split first, or use the sidebar's **Move to New Window**, which pops the pane out and detaches it in one step.
 
-A detached window behaves like the main window in the ways listed here, and lacks the rest: it has no tab context menu (so no Pin, Set Group, Monitor, Save Output or Duplicate Tab), no Tab Overview or Tab Switcher, no Tab Broadcast or split view, and the snippet entries of the terminal menu are not available in it. Copy, **Ctrl+Alt+C** (Copy Address of that window's connection), paste, terminal search, close, and fullscreen (F11) act on the session in that window and never on a session in the main window, the keyboard passthrough toggle works from there as well, and toasts raised by that session appear in it. Its header bar has a menu (F10, suspended in passthrough mode like the main window's) with Settings, Keyboard Shortcuts, Help and About; **Ctrl+,** opens Settings in the main window and raises it, and Keyboard Shortcuts (Ctrl+?) and About open in the detached window itself. Compact-interface and layout-independent accelerator handling apply the same way as in the main window.
+A detached window behaves like the main window in the ways listed here, and lacks the rest: it has no tab context menu (so no Pin, Set Group, Monitor or Save Output), no Tab Overview or Tab Switcher, no Tab Broadcast or split view, and the snippet entries of the terminal menu are not available in it. Copy, **Ctrl+Alt+C** (Copy Address of that window's connection), paste, terminal search, close, and fullscreen (F11) act on the session in that window and never on a session in the main window, the keyboard passthrough toggle works from there as well, and toasts raised by that session appear in it. Its header bar has a menu (F10, suspended in passthrough mode like the main window's) with **Duplicate Tab**, which opens another session of the same saved connection in a window of its own (greyed out for a local shell), Settings, Keyboard Shortcuts, Help and About; **Ctrl+,** opens Settings in the main window and raises it, and Keyboard Shortcuts (Ctrl+?) and About open in the detached window itself. Compact-interface and layout-independent accelerator handling apply the same way as in the main window.
 
 **Lifecycle:**
 - **Closing a detached window ends its session** — the same teardown as closing its tab: the child process is stopped, SSH tunnels are dropped, and the sidebar status and history entry are updated. Ctrl+Shift+W inside a detached window closes only that session (Ctrl+W does the same when no terminal has focus; in a terminal it goes to the shell).
@@ -2849,6 +2877,16 @@ Override terminal colors (background, foreground, cursor) on a per-connection ba
 
 ## Organization
 
+### Environment Labels
+
+Mark a connection or a group as **Production**, **Staging**, **Development** or **Other** with a label of your own (up to 24 characters). Case and hidden characters do not matter, but only the whole label counts as a known environment: `prod`, `prd` and `live` mean **Production**, `stage` means **Staging** and `dev` means **Development**, so those turn the guardrails on (or give the same badge) just as the fixed choices do. A label such as `prod-eu` or `Prod EU` is only a custom label with no guardrails; the editor hints at this, so pick **Production** for such hosts. Set it in the **Environment** row of the connection editor's Basic tab, in **Group Details** of the group dialog, or with `rustconn-cli ... --environment`. **Inherit** (the default) takes the label of the nearest group that has one, so a group marked Production marks everything beneath it.
+
+The label is always text, never colour alone: the sidebar tooltip and the screen reader description say `Environment: Production`, and the tab title and the split pane header start with a short word such as `PROD · name`. In the sidebar search, `env:prod` finds connections by their effective environment, inherited or own.
+
+Production adds guardrails: Tab Broadcast asks first when any of its sessions is production (or when more than five sessions would receive the input), and adding a tab to a broadcast that is already on asks again only if that tab brings the first production session or takes the set past five; running a script on hosts that include a production one asks first; and a multi-line paste into a production terminal always asks, whatever **Confirm multi-line paste** says in Settings. `rustconn-cli run-script` and `run-command` name the production hosts in their prompt, and `--yes` skips it as before. Nothing parses the commands you type. A Production row in the sidebar also shows a `PROD` pill after its name. In a split, Broadcast does not ask: while it is on, adding the first Production session to the split is refused with a toast, and you turn Broadcast off first (turning it on again asks as usual).
+
+The label is saved in the connections file only when it is set, and Group Sync and native exports carry it. A build older than 0.30.0 ignores the label and drops it the next time it saves.
+
 ### Groups
 
 #### Create Group
@@ -2935,8 +2973,8 @@ Groups can store default credentials (Username, Password, Domain) that are inher
 
 With the KeePass backend, you can keep different connections in different `.kdbx` files — for example a personal database and a corporate one — instead of one global database (issue [#411](https://github.com/totoshko88/RustConn/issues/411)).
 
-- **For a group:** right-click a group → **Edit Group** → **Identity**, turn on **Use a Different Backend**, keep the default backend selected under **Backend** and press the folder button (**Choose Another Database…**). Connections using the default KeePass backend inherit this file, unless they or a nearer group select another one. A named backend uses its own database.
-- **For one connection:** in the connection dialog's **Basic** tab, set **Password Source** to **Vault**, turn on **Use a Different Backend**, keep the default backend selected and press the folder button. It wins over the group's setting.
+- **For a group:** right-click a group → **Edit Group** → **Identity**, turn on **Use a different backend**, keep the default backend selected under **Backend** and press the folder button (**Choose Another Database…**). Connections using the default KeePass backend inherit this file, unless they or a nearer group select another one. A named backend uses its own database.
+- **For one connection:** in the connection dialog's **Basic** tab, set **Password Source** to **Vault**, turn on **Use a different backend**, keep the default backend selected and press the folder button. It wins over the group's setting.
 - **Resolution order for the default backend:** the connection's own database, then the nearest group above it that names one, then the global database from Settings → Secrets. The button next to the folder (**Use the Default Database**) goes back to inheriting. The switch's subtitle shows the database in use, for example *Using: Default (KeePassXC) · /home/me/…/work.kdbx*; a long path is shortened in the middle and read in full by a screen reader.
 
 Things to know:
@@ -3499,6 +3537,10 @@ Dynamic Folders generate connections automatically by executing a user-defined s
   - **Edits to the guests are not kept:** the `sudo` start of a console and its prompt rule are made by each refresh. Changes to a generated guest's startup command or automation are replaced; only its credentials and key stay (see *Editing a generated connection* below).
 - **Login shell:** the refresh command is sent encoded and run with `sh`, so the login's own shell (bash, fish, csh) does not matter.
 - **Host key:** the refresh only trusts a host key already in `known_hosts`, so the first refresh fails until the key is there. Connect to the host once over SSH (from a terminal, or a plain SSH connection in RustConn) and accept its key, then refresh.
+  - **A changed key:** when the key of the host, or of a jump host on the way, differs from the one in `known_hosts`, the refresh shows **Host Key Changed**. Someone may be intercepting the connection, or the server was reinstalled: check the new fingerprint with the server's administrator before you continue. RustConn first asks the host for its key with `ssh-keyscan`, which trusts nothing, and checks that it is the key ssh received. The dialog shows the host, that key's algorithm and fingerprint, the fingerprint on record and the `known_hosts` file. **Replace Key and Retry** removes that host's old entry from that file (`ssh-keygen -R`, which keeps the previous contents as `known_hosts.old`), adds exactly the key shown (with the host name hashed if the old entry was hashed; the file keeps its permissions) and refreshes again; **Cancel** changes nothing. The retry is as strict as before: if the host now presents yet another key, the refresh fails again and the dialog shows that key. RustConn never accepts a key you have not confirmed.
+    - **When the new key cannot be shown**, the dialog says why and offers **Remove Old Key and Retry** instead, which only removes the old entry; the retry then reports the key as not known yet, so connect to the host once over SSH, check the key it shows and accept it, then refresh. This happens for a host this computer does not connect to itself (the Proxmox host behind a jump host, or a jump host reached through another one), when `ssh-keyscan` is not installed, when the host does not answer it within a few seconds, and when the key it returns is not the one ssh received (ssh may reach the host another way, for example through a `ProxyJump` in your ssh configuration).
+    - **When the key did not change:** if the key the host returns is the one already on record, RustConn says so and removes nothing.
+    - **Still without a dialog:** other background SSH work (remote monitoring, the SFTP home lookup, the copy of a recording, the connection test, the tunnels of RDP, VNC, SPICE, WinRM and Web connections through a jump host, `run-script` and the CLI) still fails with ssh's message and needs `ssh-keygen -R <host>` by hand. A host key not seen before shows no dialog either.
 - **Set it up** from **New Connection** (Ctrl+N): the **Proxmox VE** card asks for a folder name, the host, its SSH port and user, and an SSH key or a password (leave both empty for the SSH agent and your default keys). **Create Folder** creates the folder with those credentials and lists the guests at once. An existing group becomes a Proxmox folder on its **Dynamic** tab: switch on **Dynamic Folder**, set **Source** to **Proxmox VE** and fill in the host. From the CLI: `rustconn-cli dynamic-folder set "<group>" --proxmox-host <host> [--proxmox-port 22] [--proxmox-user root] [--proxmox-no-jump] [--proxmox-no-serial]`.
 - **Refresh** on the folder in the sidebar, or `rustconn-cli dynamic-folder refresh "<group>"`, lists the guests again.
 
@@ -3992,6 +4034,10 @@ The toggle only becomes available when the active tab's split holds at least two
 
 Opening a [cluster](#clusters) is the quick way to get the members on screen; from there, split them and toggle broadcast. `Cluster` still carries a `broadcast_enabled` flag on disk for CLI compatibility; it does not affect the GUI.
 
+**What is mirrored.** Only what you type or paste is sent to the other panels. Text that RustConn sends by itself (auto-login, expect rules, macros and snippets) goes to the one session it was meant for. The same holds for [Tab Broadcast](#tab-broadcast).
+
+**Production sessions.** While broadcast is on, adding the first Production session to the split is refused with the toast "Turn off Broadcast before adding a Production session to this split." Turn broadcast off, add the session, and turn it on again to get the confirmation.
+
 If the sessions live on separate tabs rather than in one split, use **Tab Broadcast** below instead.
 
 ### Tab Broadcast
@@ -4402,13 +4448,13 @@ When editing an existing tunnel, the path diagram shows the current tunnel statu
 
 Access via **Ctrl+,** or Menu → **Settings**
 
-The settings dialog uses `adw::PreferencesDialog` with built-in search. Settings are organized into 6 pages:
+The settings dialog uses `adw::PreferencesDialog` with built-in search, which matches a row's title and subtitle (the subtitles of a few rows also name common synonyms, such as bastion or proxy for the global jump host). Settings are organized into 6 pages:
 
 | Page | Icon | Contents |
 |------|------|----------|
 | Terminal | `utilities-terminal-symbolic` | Terminal, Local Shell, Session Logging, Diagnostics, Highlight Rules |
 | Interface | `applications-graphics-symbolic` | Appearance, Window, Connections, Startup, System Tray, Session Restore, Keyboard Shortcuts + Backup & Restore |
-| Secrets | `channel-secure-symbolic` | Secret backends + SSH Agent |
+| Secrets | `channel-secure-symbolic` | Secret backends + App Lock + SSH Agent |
 | Connection | `network-server-symbolic` | Network (global jump host) + Clients |
 | Monitoring | `power-profile-performance-symbolic` | Remote host metrics (General + Visible Metrics) + Terminal Activity Monitor defaults |
 | Cloud Sync | `emblem-synchronizing-symbolic` | Sync directory, synced groups, simple sync |
@@ -4425,7 +4471,7 @@ OSC 8 hyperlinks (clickable text that a program prints with a separate target, s
 
 In a program that uses the mouse itself (mc, vim with `mouse=a`, tmux with `mouse on`, htop), a Ctrl+click on link text opens the link and is not passed to the program. Clicks anywhere else still reach the program, and Shift+drag still selects text as in any VTE terminal.
 
-**Confirm multi-line paste:** When enabled (the default), pasting clipboard text that spans more than one line first shows a preview and asks you to confirm before it reaches the shell — a guard against pastejacking, where a page or program sneaks a command onto your clipboard so the next paste runs it. Turn it off to paste multi-line text immediately without the prompt.
+**Confirm multi-line paste:** When enabled (the default), pasting clipboard text that spans more than one line first shows a preview and asks you to confirm before it reaches the shell — a guard against pastejacking, where a page or program sneaks a command onto your clipboard so the next paste runs it. Turn it off to paste multi-line text immediately without the prompt. The text that is pasted is the text shown in the preview, even if the clipboard changes while the dialog is open.
 
 **Close tab on clean exit:** When enabled, tabs are automatically closed when the remote session exits cleanly (exit code 0, e.g. user typed `exit` or `logout`) instead of showing the reconnect overlay. Disabled by default.
 
@@ -4448,7 +4494,7 @@ set -g allow-passthrough on     # let wrapped sequences through untouched
 
 ### Interface page
 
-**Appearance group:** Theme (System, Light, Dark), Language (UI language selector, restart required), Rendering (see below, restart required), Sidebar width (180–500 pixels, default 320), Resize sidebar by dragging (off by default; when on, drag the sidebar's inner edge to change the same Sidebar width within the same range, saved when you let go; hidden on narrow windows), Compact interface, Compact automatically on small windows, Open session toolbar on hover, Session toolbar position, Sidebar row spacing, Sidebar text size, Send terminal control shortcuts to the session, Remember keyboard passthrough, and Auto-capture shortcuts in remote desktop.
+**Appearance group:** Theme (System, Light, Dark), Language (UI language selector, restart required), Rendering (see below, restart required), Sidebar width (180–500 pixels, default 320; the **Fit to Content** button at the end of the row puts in the width the longest visible connection or group name needs, counting every row that is not inside a collapsed group, and it is saved with Settings like a typed width), Resize sidebar by dragging (off by default; when on, drag the sidebar's inner edge to change the same Sidebar width within the same range, saved when you let go; hidden on narrow windows; a double click on the edge fits the width to the names and keeps it, and a second double click restores the width from before), Compact interface, Open session toolbar on hover, Session toolbar position, Sidebar row spacing, Sidebar text size, Send terminal control shortcuts to the session, Remember keyboard passthrough, and Auto-capture shortcuts in remote desktop.
 
 **Session toolbar position** chooses where the handle of the floating RDP, VNC and embedded-browser toolbar sits while the toolbar is hidden: Top centre (the default), Top left, Top right, Bottom centre, Bottom left or Bottom right. Move it off the top centre when the remote window's own title bar or the page's tab row lives there. It applies to sessions opened afterwards.
 
@@ -4456,9 +4502,11 @@ set -g allow-passthrough on     # let wrapped sequences through untouched
 
 **Sidebar row spacing** and **Sidebar text size** tune the density of the connection list independently of Compact interface — the lever to reach for when you keep a large number of hosts in the sidebar and want more of them on screen at once. **Sidebar row spacing** is a slider from 0 to 12 pixels (default 7, the historical spacing) that sets the vertical gap above and below every connection row; lower it toward 0 for a tight, scan-many list and raise it for a roomier one. **Sidebar text size** scales only the connection-name labels — Small, Medium (the theme default) or Large — leaving the row icons, group arrows and status indicators at their usual size, so a smaller text size packs in more rows while a larger one aids readability. Both apply instantly as you change them (no restart) and are remembered across restarts. They are separate from **Compact interface**, which only tightens the window chrome (header bar, tab bar and toolbars) and no longer touches the connection list.
 
+**Compact interface** also merges the header bar and the tab bar into one row, so a session gets the height the second row took: the tabs fill the width between the window buttons and sidebar button on one side and the session buttons on the other, and the empty part of the row still moves the window. It merges when you turn Compact interface on; RustConn no longer turns compact on by itself on a small window (the **Compact automatically on small windows** switch was removed in 0.29.3). To leave the tabs room, the merged row shows Shell, Split Broadcast, Tab Broadcast and Passthrough as icons only, leaves out the split buttons below 820 sp and the Connection Details button (the tab menu's **Copy** has the same fields). On a window 600 sp wide or less — a portrait or phone screen — the tabs always keep their own full-width row, where a tab is large enough to tap; the header keeps Settings at every width and the split buttons down to 480 sp. Compact interface also brings the slimmer 24-pixel tabs.
+
 **Rendering** chooses which GTK renderer draws the interface. Leave it on **Automatic** unless the interface is sluggish: RustConn then uses the GPU renderer, except where it is known to behave worse than software rasterisation — X11 sessions whose compositor paints menus blank until you hover them, and macOS running inside a virtual machine, where the virtual GPU offers no accelerated OpenGL and the GPU path becomes both slow and CPU-hungry. **Software (Cairo)** forces software rasterisation everywhere; pick it if the interface lags, scrolls in steps, or responds late to typing in an environment the automatic choice does not recognise. **Hardware (GPU)** forces the GPU renderer, which is the setting for an X11 session with a driver that works fine. A `GSK_RENDERER` environment variable, if you set one, overrides all three. The choice applies on the next start, because GTK reads it while it opens the first window.
 
-**Window group:** Remember size (restore window geometry on startup), Tab Title (what a connection's tab shows: the connection name, the parent folder or the full folder path before it, or the host after it; see [Tab Title Format](#tab-title-format)), Show connection in window title (appends the active tab's title, `RustConn - <tab title>`, so time-tracking tools can attribute usage; it follows the Tab Title format; off by default for privacy), Show hierarchy path in header (shows the active connection's group path — e.g. `AWS Test Lab / Prod` — as a subtitle under the connection name in the content header, GNOME-breadcrumb style; off by default, updates when the active tab changes, and is blank for a connection that sits in the root with no parent group; independent of the window title, so time-tracking tools are unaffected), Show connection name in split panes (compact per-pane header; on by default for new installations, while an existing configuration keeps its stored value — also serves as the pane drag handle), Hide hover controls in split panes, Show directional tab-close items (close tabs to the left/right/others in the tab menu), Confirm before closing a connected tab (on by default; closing a tab with a live session asks first, tabs that are connecting, disconnected or local shells close at once; detached and group windows follow it too).
+**Window group:** Remember size (restore window geometry on startup), Tab Title (what a connection's tab shows: the connection name, the parent folder or the full folder path before it, or the host after it; see [Tab Title Format](#tab-title-format)), Show connection in window title (appends the active tab's title, `RustConn - <tab title>`, so time-tracking tools can attribute usage; it follows the Tab Title format; off by default for privacy), Show hierarchy path in header (shows the active connection's group path — e.g. `AWS Test Lab / Prod` — as a subtitle under the connection name in the content header, GNOME-breadcrumb style; off by default, updates when the active tab changes, and is blank for a connection that sits in the root with no parent group; independent of the window title, so time-tracking tools are unaffected), Show Quick Connect button in header (off by default; adds a Quick Connect button, an arrow, right after the sidebar button, [issue #606](https://github.com/totoshko88/RustConn/issues/606)), Show Search Connections button in header (off by default; adds a server button that opens the [Command Palette](#command-palette), Ctrl+P: recent connections on an empty query and a search of saved connections as you type, without showing the sidebar, so an embedded RDP session keeps its size), Show connection name in split panes (compact per-pane header; on by default for new installations, while an existing configuration keeps its stored value — also serves as the pane drag handle), Hide hover controls in split panes, Show directional tab-close items (close tabs to the left/right/others in the tab menu), Confirm before closing a connected tab (on by default; closing a tab with a live session asks first, tabs that are connecting or disconnected and idle local shells close at once, while a local shell running a command asks too; detached and group windows follow it too).
 
 **Connections group:** Open a new session on every double-click — off by default, so a double-click on a connection that is already running focuses that session instead of duplicating it (hold Shift or Ctrl, or use right-click → Open New Session, to force a second one). Turn it on if you routinely keep several concurrent sessions on the same host: every double-click then starts another session, and the modifier is no longer needed. On a running connection the first item of the sidebar context menu reads **Show Session** instead of **Connect**: it brings up the newest live session (or shows the "Already running in an external window" hint), whatever this setting says, and **Open New Session** in the same menu starts another one.
 
@@ -4470,9 +4518,11 @@ Also in this group: **Auto-hide the sidebar on connect**, and **Open tunnelled b
 
 **Session Restore group:** Enabled, Ask first, Max age (1–168 hours).
 
-**Keyboard Shortcuts group:** Customizable keyboard shortcuts for 50 actions across 6 categories (Application, Connections, Navigation, Terminal, Split View, View). Record button to capture key combinations. Per-shortcut Reset and Reset All to Defaults.
+**Keyboard Shortcuts group:** Customizable keyboard shortcuts for 52 actions across 6 categories (Application, Connections, Navigation, Terminal, Split View, View). Record button to capture key combinations. Per-shortcut Reset and Reset All to Defaults.
 
 ### Secrets page
+
+**App Lock:** a password for the RustConn windows and `rustconn-cli`, see [App Lock](#app-lock).
 
 **Secret backend group:**
 - **Backend** — libsecret (or macOS Keychain), KeePassXC, Bitwarden, 1Password, Passbolt, Pass (passwordstore.org), Encrypted file, Portable encrypted file, Proton Pass
@@ -4532,24 +4582,25 @@ When working in remote sessions with TUI applications (nvim, tmux, htop, mc), Ru
 - Or use the command palette: Ctrl+Shift+P → "Toggle Keyboard Passthrough"
 
 **When passthrough is active:**
-- All application shortcuts are disabled (Ctrl+N, Ctrl+F, Ctrl+P, etc. go to the terminal)
+- All application shortcuts are disabled (Ctrl+N, Ctrl+F, Ctrl+P, Ctrl+Q, F11, etc. go to the session)
 - The F10 primary-menu key is also suspended, so F10 reaches the remote session (e.g. Midnight Commander)
 - The tab bar's built-in shortcuts are suspended too (0.22.15+): Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Page Up/Down, Ctrl+Home/End, Ctrl+Shift+Page Up/Down/Home/End, Alt+1…9 and Alt+0 reach the session instead of switching or moving tabs
-- Only three shortcuts remain active: the passthrough toggle itself (Ctrl+Shift+Backspace), Quit (Ctrl+Q), and Fullscreen (F11)
+- Only the passthrough toggle itself (Ctrl+Shift+Backspace) remains active. To leave fullscreen without turning passthrough off, move the pointer to the top edge and use the header's **Leave Fullscreen** button, or press the key set for Toggle Keyboard Passthrough (a message in fullscreen names both)
+- In a terminal, Ctrl+Shift+C and Ctrl+Shift+V still copy and paste: a terminal cannot tell them from Ctrl+C and Ctrl+V, so passing them on would interrupt the running program
 - A toast notification confirms the mode change
 - The menu item shows a checkmark when active
 
-**Desktop shortcuts in an embedded RDP or VNC session (0.22.15+):** shortcuts owned by the desktop itself — Alt+Tab, the Super key, Super+number, workspace switching — are handled by the compositor (GNOME Shell, KWin) before any application sees the key. While passthrough is on and an embedded RDP or VNC session has keyboard focus, RustConn asks the desktop to hand these keys to the session, the same request an external FreeRDP window makes:
-- GNOME asks once whether to allow RustConn to inhibit shortcuts. If you deny it, the desktop keeps them.
+**Desktop shortcuts (0.22.15+):** shortcuts owned by the desktop itself — Alt+Tab, the Super key, Super+number, workspace switching — are handled by the compositor (GNOME Shell, KWin) before any application sees the key. While passthrough is on and a session has keyboard focus, RustConn asks the desktop to hand these keys to the session, the same request an external FreeRDP window makes:
+- GNOME asks once whether to allow RustConn to inhibit shortcuts, now also the first time a terminal or web page has focus in passthrough. If you deny it, the desktop keeps them.
 - **Super+Esc** always gives the shortcuts back to the desktop, in case you are stuck.
 - Clicking outside the session (sidebar, tab bar, another window) or turning passthrough off returns them too.
-- SSH and other terminal tabs are left alone on purpose, so Alt+Tab keeps switching windows there.
+- Terminal tabs (SSH and others) and embedded web pages ask for them only while passthrough is on, whatever the auto-capture setting for remote desktops says, so Alt+Tab otherwise keeps switching windows there.
 
 A session in an external viewer window is not affected by RustConn's passthrough at all; external FreeRDP clients ask the desktop for these keys on their own.
 
 **macOS keyboard in the embedded RDP client (0.24.8+):** the embedded (IronRDP) client translates macOS keys by their physical position (the Apple virtual keycode), so a non-US Mac layout such as German QWERTZ reaches the Windows host correctly. Earlier builds mis-mapped these keys on macOS (typing `qwertz` produced `345687`); if you hit that on an older build, switch the connection's **Display → Client mode** to the external client as a workaround, or update to 0.24.8 or later. Command maps to the Windows/Super key.
 
-**Customization:** The list of shortcuts that remain active in passthrough mode can be configured in `config.toml` under `[keybindings] passthrough_exceptions`.
+**Customization:** The list of shortcuts that remain active in passthrough mode can be configured in `config.toml` under `[keybindings] passthrough_exceptions`. The default is the toggle alone. To keep Quit and Fullscreen as before 0.30.1, turn on **Keep Quit and Fullscreen shortcuts in passthrough** in Settings ▸ Interface ▸ Keyboard Shortcuts, which adds both to the list. Any other key that must keep working in passthrough has to be listed there as well, for example `app.lock` if you bound one to **Lock RustConn**.
 
 **Persistence (0.20.3+):** The passthrough state is saved when the window closes and restored on the next start. If passthrough was active when you quit, it will be active again when you reopen RustConn — no need to toggle it every session. The setting is stored in `config.toml` under `[ui] keyboard_passthrough = true/false`.
 
@@ -4565,8 +4616,9 @@ Independently from manual passthrough mode, RustConn automatically suspends sing
 RustConn adapts to different window sizes using `adw::Breakpoint` and responsive dialog sizing.
 
 **Main window breakpoints:**
-- 820sp wide or narrower: the sidebar is hidden (F9 or the edge swipe brings it back as an overlay), the split view buttons leave the header bar (still accessible via keyboard shortcuts or menu), and the header's centre title (the active connection's name, and its group path when that is shown) is hidden too
-- 600sp or narrower: the Settings button leaves the header bar as well (Ctrl+, and the primary menu still open Settings), and the Local Shell button shrinks to its icon; the centre title stays hidden
+- 820sp wide or narrower: the sidebar is hidden (F9 or the edge swipe brings it back as an overlay) and the header's centre title (the active connection's name, and its group path when that is shown) is hidden too
+- 600sp wide or narrower: the window is marked narrow. The tabs keep their own full-width row, the Local Shell button shrinks to its icon, and the Broadcast, Tab Broadcast and Passthrough buttons show only their icons. The Settings button stays in the header bar at every width
+- 480sp wide or narrower: the two split view buttons leave the header bar as well (still accessible via keyboard shortcuts or menu)
 
 **Dialogs:** All dialogs have minimum size constraints and scroll their content. They can be resized down to ~350px width without clipping.
 
@@ -4593,6 +4645,8 @@ Back up your entire RustConn configuration as a single ZIP archive.
 
 > **Note:** After restoring, any changes made in the Settings dialog before closing it will be discarded. Close the dialog and restart RustConn to apply the restored configuration. Until you restart, RustConn does not save its settings (window state, expanded groups, history), so the restored file is not overwritten by the old in-memory values.
 
+With [App Lock encryption](#app-lock) on, the files in the archive are encrypted. Without it they are plain text, so keep the archive where you would keep the configuration itself.
+
 **What's Included:**
 
 | Included | Not Included |
@@ -4611,7 +4665,7 @@ Back up your entire RustConn configuration as a single ZIP archive.
 
 **Keyboard only.** Every dialog and the main window can be driven without a mouse: Tab and the arrow keys move focus, **F10** opens the main menu, **Menu** or **Shift+F10** opens the context menu of the selected row, **Ctrl+P** opens the command palette. The full list is in [Keyboard Shortcuts](#keyboard-shortcuts); all of them can be changed in Settings → Interface → Keyboard Shortcuts.
 
-**Screen readers (Orca).** Icon-only buttons carry an accessible label as well as a tooltip, and toast messages are announced. Terminal tabs rely on VTE's own accessibility support. An embedded RDP or VNC session is a bitmap, so a screen reader only hears its label ("session view"), not the remote desktop; use the remote machine's own screen reader, or open the connection in an external viewer.
+**Screen readers (Orca).** Icon-only buttons carry an accessible label as well as a tooltip, and toast messages are announced. Terminal tabs rely on VTE's own accessibility support. An embedded RDP or VNC session is a bitmap, so a screen reader only hears its label ("session view"), not the remote desktop; use the remote machine's own screen reader, or open the connection in an external viewer. The **Import** button and its tooltip are always named like its visible label, and the description of a snippet variable in the **Enter Variable Values** dialog is set as the row's accessible description.
 
 **Leaving an embedded session with the keyboard.** While focus is inside a terminal or an embedded RDP/VNC session, the keys go to the remote side. To get out:
 
@@ -4619,7 +4673,7 @@ Back up your entire RustConn configuration as a single ZIP archive.
 |------|--------|
 | **Ctrl+1** or **Alt+1** | Focus the sidebar (the connection list) |
 | **Ctrl+2** or **Alt+2** | Focus the active session again |
-| **Ctrl+Shift+Backspace** | Turn [keyboard passthrough](#keyboard-passthrough-mode) off first, if it is on: in passthrough only this key, **Ctrl+Q** and **F11** still work |
+| **Ctrl+Shift+Backspace** | Turn [keyboard passthrough](#keyboard-passthrough-mode) off first, if it is on: in passthrough only this key still works |
 | **Super+Esc** | Give desktop shortcuts (Alt+Tab, Super) back to the desktop after passthrough took them |
 
 **Reduced motion.** RustConn follows the desktop's animation switch (`gtk-enable-animations`). When it is off, the pulsing indicators (a starting SSH tunnel, an active broadcast toggle) stay still. Turn it off in GNOME with Settings → Accessibility → Seeing → Reduce Animation, or for any desktop by adding this to `~/.config/gtk-4.0/settings.ini`:
@@ -4661,9 +4715,7 @@ gtk-enable-animations=false
 
 Double-click source to start import immediately.
 
-**Duplicate Handling:** If imported connections have names that already exist, RustConn shows a dialog with the duplicate count and three choices — **Cancel**, **Skip Duplicates**, or **Import All** — instead of silently creating renamed copies.
-
-**Applying the import:** the result page lists what was found. Nothing is added to your connection list until you click **Done**; closing the dialog from the result page (Esc or ✕) does the same as **Done**.
+**Review before saving:** after the source is read, the **Review Import** page lists what was found in three sections: **Add** (nothing saved looks like it, ticked), **Potential duplicate** (a saved connection has the same name, or the same host and port; not ticked, tick an entry to add it as a separate connection) and **Skip exact duplicate** (same name, host, port, protocol and user; not ticked). Untick single entries or use **Select All** / **Select None**, then click **Import**; only the ticked entries are added, and nothing is merged into a saved connection. Clusters, variables and templates in the source are skipped, and the page says so. Esc, ✕ and **Cancel** drop the result without importing anything, so importing the same file twice adds nothing unless you tick entries.
 
 **Import Source Details:**
 
@@ -4723,7 +4775,7 @@ Import connections from CSV files or export to CSV format. Follows RFC 4180.
 1. Menu → **Import Connections…** (Ctrl+I) → **CSV**
 2. Choose the `.csv` or `.tsv` file
 3. RustConn maps the columns from the header row (`name`, `host`, `port`, `protocol`, `username`, `group`, `tags`, `description`) and picks the delimiter itself: tab for a `.tsv` file, otherwise whichever of comma, semicolon or tab the header line uses most
-4. Check the result page and click **Done**
+4. Check the **Review Import** page and click **Import**
 
 From the command line, `rustconn-cli import -f csv` imports a CSV file, and `rustconn-cli export -f csv` takes `--csv-delimiter` and `--csv-fields` to choose the delimiter and the columns (see the [CLI Reference](CLI_REFERENCE.md#export--export-connections)).
 
@@ -4810,8 +4862,8 @@ A browser may ask once before it hands a link to RustConn. On macOS the app bund
 #### From Remmina
 
 1. Menu → **Import Connections…** (Ctrl+I) → **Remmina**. The source reads every `.remmina` file in `~/.local/share/remmina/` and asks for no file: double-click it, or select it and press **Import** (the open-document button in the header)
-2. Check the result page → **Done** (if names already exist, choose **Skip Duplicates** or **Import All**)
-3. Check passwords and SSH key paths after import. A password Remmina keeps in the GNOME keyring is read with `secret-tool` and stored in your secret backend; any other password has to be entered again
+2. Check the **Review Import** page, leave the entries you want ticked and click **Import** (entries that already exist are listed as duplicates and start unticked)
+3. Check passwords and SSH key paths after import. A password Remmina keeps in the keyring is read through the Secret Service (RustConn reaches it itself, also in Flatpak and Snap; `secret-tool` is only a fallback) and stored in your secret backend; any other password has to be entered again
 
 **SSH tunnel:** an RDP, VNC or SPICE profile with *Enable SSH tunnel* turned on is imported with a **Jump Host**. RustConn creates one SSH connection named `user@host (SSH tunnel)` from the tunnel server, user name and private key file (an empty tunnel server means the profile's own host, port 22) and links the profile to it. Profiles that use the same server, user and port share one SSH connection. The tunnel password is never imported: the SSH connection asks for it on connect. If a tunnel cannot be mapped, for example because the tunnel server has no valid port, the profile is imported without it and the import summary lists a warning.
 
@@ -5159,11 +5211,58 @@ Instead of storing passwords directly per-connection, you can use **Global Varia
 
 ## Security
 
+### App Lock
+
+App Lock asks for a password before RustConn can be used. Turn it on in **Settings → Secrets → App Lock → Set Up…**. It is off by default, and the password needs at least 8 characters.
+
+**When it locks**
+- **At start:** the lock window is the only thing shown. No connection is loaded, and no startup action, tunnel or restored session runs, until the password is right.
+- **After inactivity:** set the minutes in the App Lock dialog; 0 (the default) never locks. Only input in RustConn's own windows counts, so typing in an external viewer does not keep it unlocked. The minutes do not run while the computer is suspended, so a long sleep does not lock on waking; **With the screen** below covers that.
+- **With the screen:** when the screen locks or the computer suspends (on by default). The Flatpak notices neither without the override described in [INSTALL.md](INSTALL.md), and the Snap does not notice a suspend.
+- **By hand:** **Lock RustConn** in the main menu. It has no default shortcut; bind one in **Settings → Interface → Keyboard Shortcuts**.
+
+**While it is locked**, every RustConn window is hidden, detached and group windows included, and each comes back after the unlock. Sessions, tunnels and recordings keep running. Every lock, by hand or after inactivity as well as with the screen, takes the SSH keys RustConn added out of the agent and stops the persistent Bitwarden CLI. An unlocked KeePass database or Bitwarden session is a separate lock, though: App Lock does not close it, and the key button in the sidebar still shows its own state. The tray menu lists no connections and only opens the lock window, notifications that name a connection are not sent while it is locked (those already in the shell stay there), and what a second launch asks for (`rustconn --connect …`, an opened file) waits for the unlock. RustConn can be quit without the password only while no session is open. Closing the lock window while sessions are open is refused the same way. A logout, a shutdown or a termination signal (`kill`) still ends RustConn: it closes the sessions and saves its state as Quit does, without asking for the password.
+
+**The portable file passphrase is not forgotten.** A passphrase of the portable encrypted file that is already unlocked stays in memory while RustConn is locked, until you lock the store from **Settings → Secrets** or quit.
+
+**On the command line**, `rustconn-cli` asks for the same password before every command, whether or not the window is unlocked, and remembers nothing between runs. The question goes to the terminal, so pipes and `--password-stdin` keep working. **A script, cron job or service with no terminal is refused while App Lock is on.** See the [CLI reference](CLI_REFERENCE.md#app-lock).
+
+**Encrypting the files.** Without it, App Lock only guards the two programs: `connections.toml` and the other files stay readable to anyone who can use your account, who can also remove the lock by deleting `app_lock.toml` next to `config.toml`. Turn on **Encrypt connections and settings** in the App Lock dialog to encrypt them under the same password (AES-256-GCM, with the key protected by Argon2id). It is off by default.
+
+> **If you forget the password with encryption on, your connections and settings are lost.** Nobody can recover them. Keep the password in a password manager.
+>
+> **The same goes for `app_lock.toml`**, which holds the key to the files, itself encrypted under the password. Without that file RustConn stays locked, whatever you type. Every settings backup made with encryption on contains it, so make one after turning encryption on; to recover, take `app_lock.toml` out of that archive and put it next to `config.toml`.
+
+| Encrypted | Not encrypted |
+|-----------|---------------|
+| Connections, groups, templates, snippets, clusters, workspaces | Session logs and recordings |
+| Settings, global variables, credential backend settings | Scripts, custom terminal themes, RDP known hosts |
+| History, trash, sync state, the sessions to restore, the last route of each connection | Cloud Sync files, `.rcn` files and other exports |
+| The copies RustConn puts aside (`.bak`, `.unreadable-…`) | `credentials.enc` and `credentials-portable.enc`, which have their own encryption |
+
+- Language, renderer and colour scheme are repeated in a readable `early_ui.toml`, because RustConn needs them before it can ask.
+- A settings backup made with encryption on is encrypted too, and opens with the password in force when it was made. To restore it on another computer, restore it there before setting up App Lock; RustConn asks for the backup's password at the next start. A backup made under the App Lock in use now restores as usual, also after a password change.
+- Changing the password does not change the key that encrypts the files. Someone who has an old backup and knows the old password can therefore still open them. If the old password has leaked, turn encryption off and on again, which makes a new key.
+- Turning the encryption or App Lock off writes plain files again. If that is interrupted (a crash, a full disk), the next unlock encrypts the files again; turn it off once more. Do it before going back to a RustConn older than this feature. Such a version cannot read the encrypted files and stops at start with an error; it leaves them as they are, with two exceptions: its `rustconn-cli history clear --force` replaces the encrypted history with an empty one, and a file that does not exist yet (for example `snippets.toml` before the first snippet) is created in plain text by its `rustconn-cli`.
+- If the files are encrypted while another RustConn window is already running, for example by restoring a backup, that window cannot save any more and says so. Restart it. A `rustconn-cli` command that runs meanwhile fails the same way and writes nothing; run it again.
+- A file found in plain text among the encrypted ones (left by an interrupted switch-over, or created by an older RustConn) is still read, and RustConn warns about it; the next save encrypts it. A damaged copy (`.bak`, `.unreadable-…`) does not keep you from turning the encryption off, but it then stays encrypted under a key that no longer exists, and RustConn names it.
+- Each unlock derives the key with Argon2id, which needs 64 MiB of memory and takes about half a second on a current computer, a few seconds on a slow one. The Flatpak and the Snap work the same way, with the files in their own configuration directory (see below).
+- Files written before you turned encryption on may survive in disk snapshots, old backups and unused disk space. RustConn cannot erase those.
+- While RustConn runs, also while it is locked, the key is in its memory, because sessions and saves go on.
+
+**What it does not do.** External viewers (FreeRDP, TigerVNC and others) are windows of other programs and stay on screen. Lock your desktop session as well when you leave the computer.
+
+**A forgotten password cannot be recovered.** With encryption off, quit RustConn, delete `app_lock.toml` from its configuration directory (`~/.config/rustconn`; `~/.var/app/io.github.totoshko88.RustConn/config/rustconn` in the Flatpak, `~/snap/rustconn/current/.config/rustconn` in the Snap) and set App Lock up again; connections and saved passwords are not affected. With encryption on, there is no way back in: move the configuration directory away and restore an unencrypted backup, if you have one. The lock file never holds the password.
+
+**A damaged `app_lock.toml`** keeps RustConn locked: the lock window and `rustconn-cli` name the file and accept no password. With encryption off, delete it as above. With encryption on, take `app_lock.toml` out of the latest settings backup made with encryption on and put it in its place; it opens with the password that was in force when that backup was made.
+
+**A forgotten password with sessions open.** Quit and closing the lock window are refused while a session is open, so end RustConn from outside: `kill` its process (or log out). The open sessions end with it and are not restored unless you use Restore sessions on startup; then follow the steps above. If the lock window says that the App Lock settings cannot be read, `app_lock.toml` is damaged: with encryption off, delete it as above; with encryption on, restore it from a settings backup (the archive holds a copy).
+
 ### Several Credential Backends
 
 You can use more than one password store at the same time, for example the system keyring for most connections and Bitwarden for a few, or two Bitwarden accounts (home and work) side by side. With one store nothing changes: every connection uses the **default** backend set in **Settings → Secrets**.
 
-- **For one connection:** with **Password Source** set to **Vault**, turn on **Use a Different Backend** and pick one under **Backend**. The default backend is selected first, so nothing changes until you pick another. **New Backend…**, the last entry, opens a three-step dialog: the type (the default backend's type is preselected) and the name, then that type's settings, then the sign-in command, the status check and **Create**. A Bitwarden account that has not signed in yet shows **Not signed in**, which is not an error: run the command shown on the last step once in a terminal. For KeePass the last step shows whether the database file chosen in the step before exists, and **Create** needs that file to be chosen. Off, the connection uses its group's backend, else the default; the switch's subtitle says which (for example *Using: Work vault, from group Servers*). Turning the switch off keeps the choice for when you turn it on again.
+- **For one connection:** with **Password Source** set to **Vault**, turn on **Use a different backend** and pick one under **Backend**. The default backend is selected first, so nothing changes until you pick another. **New Backend…**, the last entry, opens a three-step dialog: the type (the default backend's type is preselected) and the name, then that type's settings, then the sign-in command, the status check and **Create**. A Bitwarden account that has not signed in yet shows **Not signed in**, which is not an error: run the command shown on the last step once in a terminal. For KeePass the last step shows whether the database file chosen in the step before exists, and **Create** needs that file to be chosen. Off, the connection uses its group's backend, else the default; the switch's subtitle says which (for example *Using: Work vault, from group Servers*). Turning the switch off keeps the choice for when you turn it on again.
 - **For a group:** the same switch in **Edit Group → Identity** applies to every connection beneath it that does not choose its own, and to the group's own password.
 - **Managing them:** once a second backend exists, **Settings → Secrets → Backends…** lists them. There you can name the default and edit, add or remove the others. Removing one names the connections and groups that use it.
 
@@ -5171,10 +5270,10 @@ Things to know:
 - **Bitwarden backends** each keep their own `bw` data directory (readable only by you), session and sync, so two accounts stay signed in at once. Sign one in once with the command its dialog shows (`BITWARDENCLI_APPDATA_DIR="…" bw login`), or enable the API key in it and press **Unlock**. Set **Bitwarden Server** for a self-hosted or EU account. They always run the `bw` command; the `bw serve` speed-up applies to the default backend only.
 - Secrets a backend keeps in the system keyring (master password, token, passphrase) are stored under their own entries. Removing the backend removes them, signs its Bitwarden account out on this computer and deletes its data directory. Passwords stored in the backend itself are never deleted.
 - Saving, loading, testing, renaming and deleting a password follow the connection's backend. When changing a connection’s backend or pasting a copy, RustConn checks the destination before saving the connection. An occupied destination leaves the original binding and both passwords unchanged; no clipboard copy is created. After a move, a password still used by another connection or group stays in the source. **Changing a group's backend moves no password.** To bring the saved passwords along, use **Move Saved Passwords…** in the group's dialog: pick the backend they are in, check the count and confirm. The count includes saved passwords owned by subgroups that follow this backend. A password not found there is skipped. RustConn checks the destinations before copying: if a destination already holds another record, or different entries would overwrite each other, no passwords are moved. RustConn copies all entries before removing any source password and keeps sources still used by another connection. RustConn lists the conflicting entries with their group paths. If both profiles lead to the same KeePass entry, RustConn leaves it in place. If the copy succeeds but RustConn cannot confirm removal from the source, it names the entry and both stores. This can happen when two accounts can access the same remote entry: RustConn does not delete it unless it can tell the records apart.
-- Backends are kept in `secret_backends.toml` next to `config.toml`. The choice of backend stays on this computer: it is not written to Cloud Sync files nor to native exports, and a `.rcn` import keeps the choice the file has. A connection that names a backend missing here (for example after a sync, or after removing it) shows a warning in its editor, uses the default backend for reading, saving and deleting its password, as if it had not chosen one, and says so in its editor; choose another backend there, or switch **Use a Different Backend** off, to end the warning.
+- Backends are kept in `secret_backends.toml` next to `config.toml`. The choice of backend stays on this computer: it is not written to Cloud Sync files nor to native exports, and a `.rcn` import keeps the choice the file has. A connection that names a backend missing here (for example after a sync, or after removing it) shows a warning in its editor, uses the default backend for reading, saving and deleting its password, as if it had not chosen one, and says so in its editor; choose another backend there, or switch **Use a different backend** off, to end the warning.
 - The backend transfer in Settings → Secrets uses the default backend. `rustconn-cli` reads and writes a connection's password in its backend when it can open that type (KeePass, the system keyring, the encrypted file, `pass`), and refuses for the others rather than touch the default store.
 
-**Using an entry you already have (Bitwarden, 1Password, Passbolt, Proton Pass, `pass`, KeePass).** Normally RustConn keeps a connection's password in an entry of its own. To use one you already keep in the vault instead, open the connection, set **Password Source** to **Vault**, turn on **Use an Existing Vault Entry** and press **Entry → Choose…**: the login entries of the backend the connection uses (its own choice, else its group's, else the default) are listed with a search field (name, user or host). If a Bitwarden vault is locked, the list asks for its master password first; the other stores unlock outside RustConn (`op signin`, the GPG agent, the database password in Settings → Secrets), and the list says what failed when they are locked. The chosen entry's username fills an empty **Username** field. RustConn only reads that entry, it never changes, moves, renames or deletes it, also when the connection is renamed or changes backend. Turning the switch off shows the **Password** field again and keeps the entry for when you turn it back on. Choosing another backend clears the entry, since its entries belong to another account. Like the backend, the choice stays on this computer: Cloud Sync files and native exports leave it out. `rustconn-cli` does not read such entries: `secret get` and `secret set` refuse the connection with a message naming the entry.
+**Using an entry you already have (Bitwarden, 1Password, Passbolt, Proton Pass, `pass`, KeePass).** Normally RustConn keeps a connection's password in an entry of its own. To use one you already keep in the vault instead, open the connection, set **Password Source** to **Vault**, turn on **Use an existing vault entry** and press **Entry → Choose…**: the login entries of the backend the connection uses (its own choice, else its group's, else the default) are listed with a search field (name, user or host). If a Bitwarden vault is locked, the list asks for its master password first; the other stores unlock outside RustConn (`op signin`, the GPG agent, the database password in Settings → Secrets), and the list says what failed when they are locked. The chosen entry's username fills an empty **Username** field. RustConn only reads that entry, it never changes, moves, renames or deletes it, also when the connection is renamed or changes backend. Turning the switch off shows the **Password** field again and keeps the entry for when you turn it back on. Choosing another backend clears the entry, since its entries belong to another account. Like the backend, the choice stays on this computer: Cloud Sync files and native exports leave it out. `rustconn-cli` does not read such entries: `secret get` and `secret set` refuse the connection with a message naming the entry.
 
 **Creating a connection from a vault entry.** When your password store lists its entries (Bitwarden, 1Password, Passbolt, Proton Pass, `pass` or a KeePass database), choose **New Connection from Vault Entry…** in the main menu or the sidebar's menu, next to **New Connection**. The connection editor opens with the vault's entries over it; with a group selected in the sidebar, the new connection goes in that group and the entries are those of the backend it uses. Pick an entry and the editor fills in the **Name** (the entry's title), the **Host**, **Port** and **Protocol** from its URL, and the **Username**, and sets the password to read from that entry. The URL's scheme picks the protocol: `ssh://`, `sftp://`, `rdp://`, `vnc://`, `spice://`, `telnet://`, `mosh://`, `winrm://`, and `http(s)://` for a Web connection; `ssh://admin@db01:2222` gives SSH to `db01` on port 2222 as `admin`. An entry without a scheme (`db01:22`, `user@host`) fills in host, port and user and leaves the protocol as it is. Everything stays editable before you press **Create**. In `pass`, the username and URL come from `user:`/`login:` and `url:` lines after the password. A store that lists no entries (the system keyring, the encrypted files) is named in a message instead.
 
@@ -5484,7 +5583,7 @@ RustConn opens the KeePass database directly by file (`.kdbx`); it does not use 
 
 1. Enable in Settings → Interface → Session Restore
 2. Check maximum age setting
-3. RustConn saves the open sessions whenever it quits (closing the window, Ctrl+Q, **Quit** in the main menu or the tray, a logout, `kill` or Ctrl+C) and when it hides to the tray. After `kill -9`, a crash or a power cut, the next start reopens the sessions saved at the last of these
+3. RustConn saves the open sessions whenever it quits (closing the window, Ctrl+Q, **Quit** in the tray menu, a logout, `kill` or Ctrl+C) and when it hides to the tray. After `kill -9`, a crash or a power cut, the next start reopens the sessions saved at the last of these
 
 ### Tray Icon Missing
 

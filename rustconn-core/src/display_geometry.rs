@@ -28,17 +28,12 @@ pub struct DesktopRequest {
 /// 300%; requesting more offers no legibility gain and risks server rejection.
 const SCALE_CEILING_PERCENT: u16 = 300;
 
-/// Best-effort upscale factor for a logical window so small that even the
-/// largest [`UPSCALE_FACTORS`] entry cannot lift it to the minimum resolution.
+/// Largest side a small-window request may have.
 ///
-/// The per-dimension `max` against the minimum still guarantees the minimum is
-/// honored; only the aspect ratio is sacrificed in this rare degenerate case.
-const MAX_UPSCALE_FACTOR: u32 = 3;
-
-/// Integer upscale factors tried (smallest first) when the logical window is
-/// below the minimum: `2` ("200%") for the common small case, `3` ("300%") for
-/// the very small case. A factor of `3` already reaches most real minimums.
-const UPSCALE_FACTORS: [u32; 2] = [2, MAX_UPSCALE_FACTOR];
+/// The RDP and VNC callers apply their own, lower limits afterwards; this one
+/// only keeps a degenerate pane (a few pixels by thousands) from asking for an
+/// absurd desktop.
+const MAX_REQUEST_SIDE: u32 = 8192;
 
 /// Computes the remote desktop resolution and DPI scale to request for an area.
 ///
@@ -58,11 +53,14 @@ const UPSCALE_FACTORS: [u32; 2] = [2, MAX_UPSCALE_FACTOR];
 ///   desktop (the "Native"/retina behaviour from #207). The DPI is capped at
 ///   [`SCALE_CEILING_PERCENT`].
 /// - **Small window** (logical < minimum): request the logical size scaled up by
-///   the smallest integer factor in `{2, 3}` that reaches the minimum (the
-///   "200% / 300%" request), at a **fixed 100% DPI**. The server then renders a
-///   normal-sized cursor and UI on a ≥-minimum desktop, and the viewer
-///   downscales that larger frame into the small window, so everything appears
-///   small (dense) with a normal cursor — and no reconnect is needed.
+///   one real-valued factor for both axes, the smallest that lifts each side to
+///   its minimum (`max(min_w / logical_w, min_h / logical_h)`), at a **fixed
+///   100% DPI**. The request keeps the pane's aspect ratio, so the viewer
+///   downscales it into the pane without black bars; the server renders a
+///   normal-sized cursor and UI, everything appears small (dense), and no
+///   reconnect is needed. A side that would pass 8192 pixels is capped there
+///   and the other side scaled with it, as far as its minimum allows; only
+///   such an extreme pane gets bars.
 ///
 /// The result is always at or above the minimum resolution.
 ///
@@ -95,18 +93,48 @@ pub fn desktop_request_for_area(
         };
     }
 
-    // Small window: request a >= minimum desktop at 100% DPI (normal cursor/UI),
-    // scaled up by the smallest factor in {2, 3} that reaches the minimum. The
-    // viewer downscales the larger frame into the window → dense, small content.
-    let factor = UPSCALE_FACTORS
-        .into_iter()
-        .find(|&k| logical_w.saturating_mul(k) >= min_w && logical_h.saturating_mul(k) >= min_h)
-        .unwrap_or(MAX_UPSCALE_FACTOR);
+    // Small window: request a >= minimum desktop at 100% DPI (normal cursor/UI).
+    // The viewer downscales the larger frame into the window → dense, small content.
+    let (width, height) = small_window_request(logical_w, logical_h, min_w, min_h);
     DesktopRequest {
-        width: round_up_to_even(logical_w.saturating_mul(factor).max(min_w)),
-        height: round_up_to_even(logical_h.saturating_mul(factor).max(min_h)),
+        width,
+        height,
         scale_percent: 100,
     }
+}
+
+/// The small-window request: `logical` scaled by one factor for both axes so
+/// that each side reaches its minimum, each side capped at
+/// [`MAX_REQUEST_SIDE`], rounded up to even.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "both sides are clamped to [min, MAX_REQUEST_SIDE] before the cast"
+)]
+fn small_window_request(logical_w: u32, logical_h: u32, min_w: u32, min_h: u32) -> (u32, u32) {
+    // A zero side has no aspect to keep; the minimum is all there is.
+    if logical_w == 0 || logical_h == 0 {
+        return (round_up_to_even(min_w), round_up_to_even(min_h));
+    }
+    let (lw, lh) = (f64::from(logical_w), f64::from(logical_h));
+    let factor = (f64::from(min_w) / lw).max(f64::from(min_h) / lh).max(1.0);
+    let ceiling = f64::from(MAX_REQUEST_SIDE);
+    // Shrink the factor so the longer side stays under the ceiling; the shorter
+    // side may then fall under its minimum, which wins (bars are unavoidable).
+    let factor = factor.min(ceiling / lw.max(lh));
+    let side = |logical: f64, min: u32| {
+        let upper = ceiling.max(f64::from(min));
+        // The epsilon keeps float error (640 / 173 * 173 = 640.000…1) from
+        // pushing the minimum-defining side one pixel past its minimum.
+        (logical
+            .mul_add(factor, -1e-6)
+            .ceil()
+            .clamp(f64::from(min), upper)) as u32
+    };
+    (
+        round_up_to_even(side(lw, min_w)),
+        round_up_to_even(side(lh, min_h)),
+    )
 }
 
 /// Smallest desktop an embedded VNC viewer asks for.
@@ -262,6 +290,55 @@ pub fn scrollbars_needed(total: (f64, f64), frame: (f64, f64), bar: f64) -> (boo
     (horizontal, vertical)
 }
 
+/// The state of the window a viewer sits in, as far as its size is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WindowMode {
+    /// The window covers the screen.
+    pub fullscreen: bool,
+    /// The window is maximized.
+    pub maximized: bool,
+}
+
+impl WindowMode {
+    const fn is_normal(self) -> bool {
+        !self.fullscreen && !self.maximized
+    }
+}
+
+/// Tells a viewer that its window jumped to fullscreen or maximized, or back.
+///
+/// The viewer can then ask the server for the new desktop size at once instead
+/// of after the drag debounce. Leaving the state, the viewer can pass through sizes on its way back (a sidebar
+/// sliding in, a compositor animation). The size it had before the jump is where it
+/// ends up, so that size is the one to ask for.
+#[derive(Debug, Clone, Default)]
+pub struct WindowJump {
+    mode: Option<WindowMode>,
+    last_size: Option<(u32, u32)>,
+    size_before: Option<(u32, u32)>,
+}
+
+impl WindowJump {
+    /// Records a resize to `size` with the window in `mode`. Returns the size to
+    /// ask for now when the window changed state since the last call, and `None`
+    /// for an ordinary resize, which waits for the debounce.
+    pub fn on_resize(&mut self, mode: WindowMode, size: (u32, u32)) -> Option<(u32, u32)> {
+        let previous_size = self.last_size.replace(size);
+        let previous_mode = self.mode.replace(mode)?;
+        if previous_mode == mode {
+            return None;
+        }
+        if previous_mode.is_normal() {
+            self.size_before = previous_size;
+            Some(size)
+        } else if mode.is_normal() {
+            Some(self.size_before.take().unwrap_or(size))
+        } else {
+            Some(size)
+        }
+    }
+}
+
 /// Rounds `value` up to the nearest even number.
 ///
 /// Returns `0` only for a `0` input; any non-zero input yields at least `2`.
@@ -276,6 +353,105 @@ fn round_up_to_even(value: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn aspect(w: u32, h: u32) -> f64 {
+        f64::from(w) / f64::from(h)
+    }
+
+    const NORMAL: WindowMode = WindowMode {
+        fullscreen: false,
+        maximized: false,
+    };
+    const FULLSCREEN: WindowMode = WindowMode {
+        fullscreen: true,
+        maximized: false,
+    };
+    const MAXIMIZED: WindowMode = WindowMode {
+        fullscreen: false,
+        maximized: true,
+    };
+
+    /// The maintainer's log: into fullscreen in one step, back out while the
+    /// sidebar slides in, 1773 down to 1443 wide.
+    #[test]
+    fn a_fullscreen_round_trip_asks_once_each_way_for_the_final_size() {
+        let mut jump = WindowJump::default();
+        assert_eq!(jump.on_resize(NORMAL, (1443, 1096)), None);
+        assert_eq!(jump.on_resize(FULLSCREEN, (2304, 1440)), Some((2304, 1440)));
+        assert_eq!(jump.on_resize(NORMAL, (1773, 1096)), Some((1443, 1096)));
+        for width in [1575, 1504, 1470, 1455, 1446, 1443] {
+            assert_eq!(jump.on_resize(NORMAL, (width, 1096)), None);
+        }
+    }
+
+    #[test]
+    fn ordinary_resizes_wait_for_the_debounce() {
+        let mut jump = WindowJump::default();
+        for size in [(800, 600), (820, 600), (900, 640)] {
+            assert_eq!(jump.on_resize(NORMAL, size), None);
+        }
+        assert_eq!(jump.on_resize(FULLSCREEN, (2304, 1440)), Some((2304, 1440)));
+        assert_eq!(jump.on_resize(FULLSCREEN, (2304, 1400)), None);
+    }
+
+    #[test]
+    fn maximize_and_fullscreen_from_maximized_keep_the_normal_size() {
+        let mut jump = WindowJump::default();
+        jump.on_resize(NORMAL, (1000, 700));
+        assert_eq!(jump.on_resize(MAXIMIZED, (2304, 1400)), Some((2304, 1400)));
+        // Maximized to fullscreen and back: the current size, since the size
+        // before is the normal one, kept for leaving both.
+        assert_eq!(jump.on_resize(FULLSCREEN, (2304, 1440)), Some((2304, 1440)));
+        assert_eq!(jump.on_resize(MAXIMIZED, (2304, 1400)), Some((2304, 1400)));
+        assert_eq!(jump.on_resize(NORMAL, (1100, 700)), Some((1000, 700)));
+        // Only once: a later jump back records afresh.
+        assert_eq!(jump.on_resize(MAXIMIZED, (2304, 1400)), Some((2304, 1400)));
+        assert_eq!(jump.on_resize(NORMAL, (1100, 700)), Some((1100, 700)));
+    }
+
+    /// A viewer created in fullscreen has no size from before.
+    #[test]
+    fn a_viewer_born_in_fullscreen_asks_for_its_size_on_leaving() {
+        let mut jump = WindowJump::default();
+        assert_eq!(jump.on_resize(FULLSCREEN, (2304, 1440)), None);
+        assert_eq!(jump.on_resize(NORMAL, (1443, 1096)), Some((1443, 1096)));
+    }
+
+    #[test]
+    fn narrow_pane_keeps_its_aspect_ratio() {
+        // The maintainer's log: 173x920 used to become 640x2760 (aspect 0.232
+        // against the pane's 0.188), leaving ~174 px of black bars.
+        let req = desktop_request_for_area(173, 920, 640, 480, 100);
+        assert_eq!((req.width, req.height, req.scale_percent), (640, 3404, 100));
+        assert!((aspect(req.width, req.height) - aspect(173, 920)).abs() < 0.001);
+        let req = desktop_request_for_area(584, 942, 640, 480, 100);
+        assert_eq!((req.width, req.height), (640, 1034));
+    }
+
+    #[test]
+    fn short_wide_pane_keeps_its_aspect_ratio() {
+        let req = desktop_request_for_area(1200, 300, 640, 480, 100);
+        assert_eq!((req.width, req.height, req.scale_percent), (1920, 480, 100));
+    }
+
+    #[test]
+    fn pane_at_the_minimum_is_requested_unchanged() {
+        let req = desktop_request_for_area(640, 480, 640, 480, 100);
+        assert_eq!((req.width, req.height, req.scale_percent), (640, 480, 100));
+        // One side short: only as much scaling as that side needs.
+        let req = desktop_request_for_area(638, 2000, 640, 480, 100);
+        assert_eq!((req.width, req.height), (640, 2008));
+    }
+
+    #[test]
+    fn extreme_pane_stops_at_the_ceiling() {
+        // 640 / 20 = 32× would ask for 640x64000; the height stops at 8192 and
+        // the width cannot shrink below its minimum, so bars are unavoidable.
+        let req = desktop_request_for_area(20, 2000, 640, 480, 100);
+        assert_eq!((req.width, req.height, req.scale_percent), (640, 8192, 100));
+        let req = desktop_request_for_area(2000, 20, 640, 480, 100);
+        assert_eq!((req.width, req.height), (8192, 480));
+    }
 
     #[test]
     fn vnc_request_follows_the_window_exactly() {

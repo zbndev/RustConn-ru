@@ -8,12 +8,53 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Button, Label, ListBox, Orientation, glib};
+use gtk4::{Box as GtkBox, Button, Label, Orientation, glib};
 use libadwaita as adw;
 use rustconn_core::sftp::{SocketPathValidation, validate_socket_path};
 use rustconn_core::ssh_agent::SshAgentManager;
 
 use crate::i18n::{i18n, i18n_f};
+
+/// Rows of one `AdwPreferencesGroup` that are replaced as a whole.
+///
+/// A group cannot list its children, so the rows are tracked here for `clear`.
+/// `footer` is a row that must stay last (Add Key under Loaded Keys): it is
+/// taken out and put back around every `append`.
+#[derive(Clone)]
+pub struct KeyRowList {
+    group: adw::PreferencesGroup,
+    rows: Rc<RefCell<Vec<gtk4::Widget>>>,
+    footer: Option<gtk4::Widget>,
+}
+
+impl KeyRowList {
+    fn new(group: &adw::PreferencesGroup, footer: Option<&adw::ActionRow>) -> Self {
+        Self {
+            group: group.clone(),
+            rows: Rc::new(RefCell::new(Vec::new())),
+            footer: footer.map(|row| row.clone().upcast()),
+        }
+    }
+
+    /// Removes every row added through `append`.
+    fn clear(&self) {
+        for row in self.rows.borrow_mut().drain(..) {
+            self.group.remove(&row);
+        }
+    }
+
+    /// Adds a row after the previous ones and before the footer.
+    fn append(&self, row: &impl IsA<gtk4::Widget>) {
+        if let Some(footer) = &self.footer {
+            self.group.remove(footer);
+        }
+        self.group.add(row);
+        self.rows.borrow_mut().push(row.clone().upcast());
+        if let Some(footer) = &self.footer {
+            self.group.add(footer);
+        }
+    }
+}
 
 /// Help text under the custom socket row.
 fn socket_group_description() -> String {
@@ -48,10 +89,10 @@ pub fn create_ssh_agent_page() -> (
     Label,         // status
     Label,         // socket path
     Button,        // start agent
-    ListBox,       // loaded keys
+    KeyRowList,    // loaded keys
     Button,        // add key
     Button,        // refresh
-    ListBox,       // available_keys_list
+    KeyRowList,    // available_keys_list
     adw::EntryRow, // custom_socket_entry
 ) {
     let page = adw::PreferencesPage::builder()
@@ -150,12 +191,6 @@ pub fn create_ssh_agent_page() -> (
         .description(i18n("Keys currently loaded in the SSH agent"))
         .build();
 
-    let ssh_agent_keys_list = ListBox::builder()
-        .selection_mode(gtk4::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    keys_group.add(&ssh_agent_keys_list);
-
     // Add Key button
     let ssh_agent_add_key_button = Button::builder()
         .label(i18n("Add Key"))
@@ -163,12 +198,13 @@ pub fn create_ssh_agent_page() -> (
         .build();
     let add_key_row = adw::ActionRow::builder()
         .title(i18n("Add SSH Key"))
-        .subtitle(i18n("Load a key from file"))
+        .subtitle(super::search_hints::add_key_subtitle())
         .activatable(true)
         .build();
     add_key_row.add_suffix(&ssh_agent_add_key_button);
     add_key_row.set_activatable_widget(Some(&ssh_agent_add_key_button));
     keys_group.add(&add_key_row);
+    let ssh_agent_keys_list = KeyRowList::new(&keys_group, Some(&add_key_row));
 
     page.add(&keys_group);
 
@@ -178,12 +214,7 @@ pub fn create_ssh_agent_page() -> (
         .description(i18n("Key files found in ~/.ssh/"))
         .build();
 
-    let available_keys_list = ListBox::builder()
-        .selection_mode(gtk4::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-
-    available_group.add(&available_keys_list);
+    let available_keys_list = KeyRowList::new(&available_group, None);
     page.add(&available_group);
 
     (
@@ -203,7 +234,7 @@ pub fn create_ssh_agent_page() -> (
 pub fn load_ssh_agent_settings(
     ssh_agent_status_label: &Label,
     ssh_agent_socket_label: &Label,
-    ssh_agent_keys_list: &ListBox,
+    ssh_agent_keys_list: &KeyRowList,
     ssh_agent_manager: &Rc<RefCell<SshAgentManager>>,
 ) {
     // Show loading state immediately
@@ -214,9 +245,7 @@ pub fn load_ssh_agent_settings(
     ssh_agent_socket_label.set_text("...");
 
     // Clear existing keys and show loading
-    while let Some(child) = ssh_agent_keys_list.first_child() {
-        ssh_agent_keys_list.remove(&child);
-    }
+    ssh_agent_keys_list.clear();
     let loading_row = adw::ActionRow::builder()
         .title(i18n("Loading keys…"))
         .build();
@@ -260,9 +289,7 @@ pub fn load_ssh_agent_settings(
                 }
 
                 // Clear loading row
-                while let Some(child) = keys_list.first_child() {
-                    keys_list.remove(&child);
-                }
+                keys_list.clear();
 
                 if let Ok(agent_status) = status {
                     let status_text = if agent_status.running {
@@ -324,16 +351,14 @@ pub fn load_ssh_agent_settings(
 
 /// Populates the available keys list with load buttons asynchronously
 pub fn populate_available_keys_list(
-    available_keys_list: &ListBox,
+    available_keys_list: &KeyRowList,
     ssh_agent_manager: &Rc<RefCell<SshAgentManager>>,
-    ssh_agent_keys_list: &ListBox,
+    ssh_agent_keys_list: &KeyRowList,
     ssh_agent_status_label: &Label,
     ssh_agent_socket_label: &Label,
 ) {
     // Clear existing items and show loading
-    while let Some(child) = available_keys_list.first_child() {
-        available_keys_list.remove(&child);
-    }
+    available_keys_list.clear();
     let loading_row = adw::ActionRow::builder()
         .title(i18n("Scanning ~/.ssh/…"))
         .build();
@@ -353,9 +378,7 @@ pub fn populate_available_keys_list(
         let key_files_result = SshAgentManager::list_key_files();
 
         // Clear loading row
-        while let Some(child) = keys_list.first_child() {
-            keys_list.remove(&child);
-        }
+        keys_list.clear();
 
         match key_files_result {
             Ok(key_files) if key_files.is_empty() => {
@@ -429,7 +452,7 @@ fn add_key_with_passphrase_dialog(
     button: &Button,
     key_path: &Path,
     ssh_agent_manager: &Rc<RefCell<SshAgentManager>>,
-    ssh_agent_keys_list: &ListBox,
+    ssh_agent_keys_list: &KeyRowList,
     ssh_agent_status_label: &Label,
     ssh_agent_socket_label: &Label,
 ) {
@@ -597,7 +620,7 @@ thread_local! {
 pub fn show_add_key_file_chooser(
     button: &Button,
     ssh_agent_manager: &Rc<RefCell<SshAgentManager>>,
-    ssh_agent_keys_list: &ListBox,
+    ssh_agent_keys_list: &KeyRowList,
     ssh_agent_status_label: &Label,
     ssh_agent_socket_label: &Label,
 ) {
@@ -750,7 +773,7 @@ pub fn show_add_key_file_chooser(
 fn create_loaded_key_row(
     key: &rustconn_core::ssh_agent::AgentKey,
     ssh_agent_manager: &Rc<RefCell<SshAgentManager>>,
-    ssh_agent_keys_list: &ListBox,
+    ssh_agent_keys_list: &KeyRowList,
     ssh_agent_status_label: &Label,
     ssh_agent_socket_label: &Label,
 ) -> adw::ActionRow {
@@ -770,7 +793,7 @@ fn create_loaded_key_row(
         .icon_name("user-trash-symbolic")
         .valign(gtk4::Align::Center)
         .tooltip_text(i18n("Remove from agent"))
-        .css_classes(["destructive-action", "flat"])
+        .css_classes(["flat"])
         .build();
     remove_button.update_property(&[gtk4::accessible::Property::Label(&i18n(
         "Remove key from SSH agent",
@@ -782,40 +805,23 @@ fn create_loaded_key_row(
     let status_label_clone = ssh_agent_status_label.clone();
     let socket_label_clone = ssh_agent_socket_label.clone();
     let comment = key.comment.clone();
+    let fingerprint = key.fingerprint.clone();
 
     remove_button.connect_clicked(move |button| {
-        // Try to find the key file path from comment (usually contains the path)
-        // If comment is empty or doesn't look like a path, we need to use fingerprint
+        // The comment is the key file path only when ssh-add recorded it so.
+        // Never guess a file: `ssh-add -d` on the wrong one removes another key.
         let key_path = if !comment.is_empty() && comment.contains('/') {
             std::path::PathBuf::from(&comment)
+        } else if let Some(key_file) = SshAgentManager::find_key_file_by_fingerprint(&fingerprint)
+        {
+            key_file
         } else {
-            // Try common SSH key locations
-            if let Some(home) = dirs::home_dir() {
-                let ssh_dir = home.join(".ssh");
-                // Try to find key by fingerprint in available keys
-                if let Ok(key_files) = SshAgentManager::list_key_files() {
-                    // `ssh-add -d` needs a key file, not a fingerprint, so
-                    // find the key file that matches. Never remove all keys:
-                    // only this one was asked for.
-                    for key_file in key_files {
-                        // We can't easily match fingerprint to file without loading each key
-                        // So we'll try the comment as a hint
-                        if key_file.to_string_lossy().contains(&comment) {
-                            return remove_key_and_refresh(
-                                button,
-                                &key_file,
-                                &manager_clone,
-                                &keys_list_clone,
-                                &status_label_clone,
-                                &socket_label_clone,
-                            );
-                        }
-                    }
-                }
-                ssh_dir.join("id_rsa") // fallback
-            } else {
-                std::path::PathBuf::from(&comment)
-            }
+            crate::alert::show_error(
+                button,
+                &i18n("Could Not Remove the Key"),
+                &i18n("Could not find the key file for this entry, so it was not removed from the agent."),
+            );
+            return;
         };
 
         remove_key_and_refresh(
@@ -834,10 +840,10 @@ fn create_loaded_key_row(
 
 /// Helper function to remove a key and refresh the UI
 fn remove_key_and_refresh(
-    _button: &Button,
+    button: &Button,
     key_path: &std::path::Path,
     ssh_agent_manager: &Rc<RefCell<SshAgentManager>>,
-    ssh_agent_keys_list: &ListBox,
+    ssh_agent_keys_list: &KeyRowList,
     ssh_agent_status_label: &Label,
     ssh_agent_socket_label: &Label,
 ) {
@@ -856,9 +862,11 @@ fn remove_key_and_refresh(
         }
         Err(e) => {
             tracing::error!("Failed to remove key: {e}");
-            // Show error toast on parent dialog if available
-            // Note: PreferencesDialog doesn't inherit from Root, so we just log the error
-            tracing::error!("Failed to remove key: {e}");
+            crate::alert::show_error(
+                button,
+                &i18n("Could Not Remove the Key"),
+                &i18n_f("ssh-add could not remove the key: {}", &[&e.to_string()]),
+            );
         }
     }
 }

@@ -13,7 +13,7 @@ use gettextrs::gettext;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
-use rustconn_core::config::ColorScheme;
+use rustconn_core::config::{ColorScheme, KeybindingSettings};
 
 use crate::state::{
     SharedAppState, create_shared_state, try_with_state, with_state, with_state_mut,
@@ -84,11 +84,8 @@ pub fn system_is_dark() -> bool {
 }
 
 thread_local! {
-    /// Global compact preferences shared by all windows: `(manual, auto)`.
-    ///
-    /// `manual` forces the compact chrome on always; `auto` engages it only
-    /// while a window is small (see [`window_is_small`]).
-    static COMPACT_PREFS: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// Global compact preference shared by all windows (`ui.compact_ui`).
+    static COMPACT_PREF: Cell<bool> = const { Cell::new(false) };
 
     /// Whether the floating session toolbar opens on pointer hover.
     ///
@@ -202,74 +199,41 @@ fn find_navigation_sidebars(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
     out
 }
 
-/// Auto-compact engages when the window is no taller than this (logical px).
-// GNOME HIG adapts primarily on WIDTH (narrow → folded), so width is the main
-// trigger below; the height floor is a safety net for genuinely short screens
-// (netbooks, vertically split tiles) only. It was 800px, which flipped a normal
-// 1080p laptop into compact as soon as the window was tiled to half-height —
-// surprising the user with no action on their part (#369 UI/UX audit). Lowered
-// to 600px so an ordinary tall window stays in regular density.
-const COMPACT_AUTO_MAX_HEIGHT: i32 = 600;
-/// ...or no wider than this (logical px). Either dimension being tight engages it.
-const COMPACT_AUTO_MAX_WIDTH: i32 = 900;
-
-/// Returns `true` when `window` is small enough for auto-compact to engage.
-fn window_is_small(window: &gtk4::Window) -> bool {
-    // Prefer the allocated size; before the first allocation fall back to the
-    // requested default size so startup already reflects the right density.
-    let mut w = window.width();
-    let mut h = window.height();
-    if w == 0 {
-        w = window.default_width();
-    }
-    if h == 0 {
-        h = window.default_height();
-    }
-    (h > 0 && h <= COMPACT_AUTO_MAX_HEIGHT) || (w > 0 && w <= COMPACT_AUTO_MAX_WIDTH)
-}
-
-/// Adds or removes the `.compact` CSS class on `window` from the given inputs.
+/// CSS classes the Compact interface setting puts on every window.
 ///
-/// Effective compact = `manual || (auto && window_is_small)`. The CSS rules in
-/// `assets/style.css` (`window.compact ...`) reduce header bar, tab bar,
-/// monitoring bar, split panel, playback toolbar, and button dimensions to give
-/// more vertical space to content. Idempotent (`add`/`remove_css_class` are).
-fn set_window_compact(window: &gtk4::Window, manual: bool, auto: bool) {
-    if manual || (auto && window_is_small(window)) {
-        window.add_css_class("compact");
-    } else {
-        window.remove_css_class("compact");
-    }
-    // `compact-manual` marks the case where the user DELIBERATELY turned compact
-    // on (the toggle / menu / shortcut), as opposed to auto-compact engaging
-    // because the window got small. Only the manual case trades the standard
-    // 32px icon-button size (ui.rs / sidebar_ui.rs, matching libadwaita's native
-    // header buttons) down to the denser 28px. Auto-compact leaves buttons at
-    // 32px. Driven in CSS by `window.compact-manual .header-icon-button`
-    // (assets/style.css). See issue #369 for why the old 44px HIG touch target
-    // was dropped on the desktop pointer case.
-    if manual {
-        window.add_css_class("compact-manual");
-    } else {
-        window.remove_css_class("compact-manual");
+/// `compact` reduces header bar, tab bar, monitoring bar, split panel,
+/// playback toolbar and button dimensions (`window.compact ...` in
+/// `assets/style.css`); `compact-manual` trades the 32px icon buttons down to
+/// 28px (issue #369); `compact-merge` asks the main window's `TabDock` to put
+/// the tabs in the header bar (issue #606), which the dock refuses on a
+/// `.narrow` window. Compact used to engage on its own on small windows too,
+/// which is why there are three classes; since 0.29.3 only the setting decides,
+/// so all three come and go together.
+const COMPACT_CLASSES: [&str; 3] = ["compact", "compact-manual", "compact-merge"];
+
+/// Adds or removes the compact CSS classes on `window`. Idempotent.
+fn set_window_compact(window: &gtk4::Window, compact: bool) {
+    for class in COMPACT_CLASSES {
+        if compact {
+            window.add_css_class(class);
+        } else {
+            window.remove_css_class(class);
+        }
     }
 }
 
-/// Recomputes the `.compact` class for one window from the stored preferences.
-///
-/// Used as the resize handler so auto-compact reacts live to window size, and
-/// once per window at creation to apply the current preferences immediately.
+/// Applies the stored compact preference to one window; called once per window
+/// at creation.
 pub fn recompute_window_compact(window: &gtk4::Window) {
-    let (manual, auto) = COMPACT_PREFS.with(Cell::get);
-    set_window_compact(window, manual, auto);
+    set_window_compact(window, COMPACT_PREF.with(Cell::get));
 }
 
-/// Stores the compact preferences and re-applies `.compact` to every window.
+/// Stores the compact preference and re-applies it to every window.
 ///
-/// Call after the manual or automatic toggle changes (settings dialog, menu,
-/// or keyboard shortcut). Runs live — no restart needed.
-pub fn set_compact_prefs(manual: bool, auto: bool) {
-    COMPACT_PREFS.with(|p| p.set((manual, auto)));
+/// Call after the toggle changes (settings dialog, menu, or keyboard
+/// shortcut). Runs live — no restart needed.
+pub fn set_compact_pref(compact: bool) {
+    COMPACT_PREF.with(|p| p.set(compact));
 
     let Some(app) = gtk4::gio::Application::default() else {
         return;
@@ -278,7 +242,7 @@ pub fn set_compact_prefs(manual: bool, auto: bool) {
         return;
     };
     for window in gtk_app.windows() {
-        set_window_compact(&window, manual, auto);
+        set_window_compact(&window, compact);
     }
 }
 
@@ -318,15 +282,10 @@ pub fn session_toolbar_handle_position() -> rustconn_core::config::SessionToolba
     SESSION_TOOLBAR_HANDLE_POSITION.with(Cell::get)
 }
 
-/// Attaches a size watcher so auto-compact reacts live to window resizing.
-///
-/// Call once per window at creation. GTK4 keeps `default-width`/`default-height`
-/// in sync with the current size and notifies on resize, which is independent of
-/// the adaptive `AdwBreakpoint`s (those drive property setters, not CSS classes),
-/// so the two never fight over the same state.
-pub fn watch_window_for_compact(window: &gtk4::Window) {
-    window.connect_default_width_notify(recompute_window_compact);
-    window.connect_default_height_notify(recompute_window_compact);
+thread_local! {
+    /// Whether a terminal or embedded viewer has the keyboard focus, as last
+    /// reported to [`set_terminal_focused`].
+    static TERMINAL_FOCUSED: Cell<bool> = const { Cell::new(false) };
 }
 
 thread_local! {
@@ -393,12 +352,32 @@ fn handle_command_line(
 /// Opens `requests` in the window, or keeps them for `build_ui` when it does
 /// not exist yet.
 fn open_requests(app: &adw::Application, requests: Vec<crate::launch::LaunchRequest>) {
-    if let Some(window) = launch_window() {
+    if crate::app_lock::is_locked() {
+        crate::launch::add_pending(requests);
+        crate::app_lock::present();
+    } else if let Some(window) = launch_window() {
         window.present();
         window.open_launch_requests(requests);
     } else {
-        crate::launch::set_pending(requests);
+        crate::launch::add_pending(requests);
         app.activate();
+    }
+}
+
+/// Opens what launches asked for while App Lock was engaged.
+pub fn open_pending_launches() {
+    let requests = crate::launch::take_pending();
+    if !requests.is_empty()
+        && let Some(window) = launch_window()
+    {
+        window.open_launch_requests(requests);
+    }
+}
+
+/// Shows the main window, for an unlock that found every window in the tray.
+pub fn present_main_window() {
+    if let Some(window) = main_window() {
+        window.present();
     }
 }
 
@@ -516,8 +495,13 @@ pub fn create_application() -> adw::Application {
     app
 }
 
-/// Builds the main UI when the application is activated
+/// Handles an activation: shows the application, past App Lock when it is on.
 fn build_ui(app: &adw::Application, tray_manager: SharedTrayManager) {
+    if crate::app_lock::is_locked() {
+        crate::app_lock::present();
+        return;
+    }
+
     // Guard against repeated activation (e.g. second instance, D-Bus
     // activation). If the main window already exists just present it. Tracked
     // explicitly rather than via `app.active_window()`, so a focused detached
@@ -555,6 +539,28 @@ fn build_ui(app: &adw::Application, tray_manager: SharedTrayManager) {
 
     // Load CSS styles for split view panes
     load_css_styles();
+
+    // The lock window comes before the settings are loaded, so read the one key it
+    // needs. `build_main_ui` applies the scheme again from the settings.
+    apply_color_scheme(
+        match crate::startup_config::read_ui_string("color_scheme").as_deref() {
+            Some("light") => ColorScheme::Light,
+            Some("dark") => ColorScheme::Dark,
+            _ => ColorScheme::System,
+        },
+    );
+
+    // Nothing of the user's is loaded before App Lock is open.
+    let app_after_unlock = app.clone();
+    crate::app_lock::guard_startup(app, move || {
+        build_main_ui(&app_after_unlock, tray_manager);
+    });
+}
+
+/// Loads the application state and builds the main window.
+fn build_main_ui(app: &adw::Application, tray_manager: SharedTrayManager) {
+    // Before any window is built, so the lock sees every one of them.
+    crate::app_lock::install(app);
 
     // Create shared application state (fast — secret backends deferred)
     let state = match create_shared_state() {
@@ -635,16 +641,9 @@ fn build_ui(app: &adw::Application, tray_manager: SharedTrayManager) {
     // (Ukrainian, Belarusian, Greek, …) where GTK's keyval-based matching fails.
     install_layout_independent_accels(window.gtk_window(), app);
 
-    // Apply saved compact-UI preferences now that the window exists. The size
-    // watcher lets auto-compact react to later resizing; set_compact_prefs adds
-    // the `.compact` class immediately for the current size and manual setting.
-    watch_window_for_compact(window.gtk_window().upcast_ref());
-    let (compact_manual, compact_auto) = {
-        let state_ref = state.borrow();
-        let ui = &state_ref.settings().ui;
-        (ui.compact_ui, ui.compact_auto)
-    };
-    set_compact_prefs(compact_manual, compact_auto);
+    // Apply the saved compact-UI preference now that the window exists.
+    let compact = state.borrow().settings().ui.compact_ui;
+    set_compact_pref(compact);
     set_reveal_toolbar_on_hover(state.borrow().settings().ui.reveal_session_toolbar_on_hover);
     set_session_toolbar_handle_position(
         state.borrow().settings().ui.session_toolbar_handle_position,
@@ -892,6 +891,7 @@ fn build_ui(app: &adw::Application, tray_manager: SharedTrayManager) {
     {
         let state_for_sync = state.clone();
         let sidebar_for_sync = window.sidebar_rc();
+        let window_for_sync = window.gtk_window().clone();
         glib::idle_add_local_once(move || {
             let reports = {
                 let Ok(mut state_mut) = state_for_sync.try_borrow_mut() else {
@@ -931,17 +931,32 @@ fn build_ui(app: &adw::Application, tray_manager: SharedTrayManager) {
                     None
                 };
                 match outcome {
-                    Some(Ok(report)) if !report.is_empty() => {
+                    Some(Ok(report)) if !report.is_empty() || report.has_failures() => {
                         tracing::info!(
                             created = report.created,
                             updated = report.updated,
                             deleted = report.deleted,
+                            failed = report.failed,
                             "Simple Sync startup import applied"
                         );
-                        MainWindow::reload_sidebar_preserving_state(
-                            &state_for_sync,
-                            &sidebar_for_sync,
-                        );
+                        if !report.is_empty() {
+                            MainWindow::reload_sidebar_preserving_state(
+                                &state_for_sync,
+                                &sidebar_for_sync,
+                            );
+                        }
+                        if report.has_failures() {
+                            crate::toast::show_toast_on_window(
+                                &window_for_sync,
+                                &crate::i18n::ni18n_f(
+                                    "{} synced change could not be applied",
+                                    "{} synced changes could not be applied",
+                                    u32::try_from(report.failed).unwrap_or(u32::MAX),
+                                    &[&report.failed.to_string()],
+                                ),
+                                crate::toast::ToastType::Warning,
+                            );
+                        }
                     }
                     Some(Err(e)) => tracing::warn!(%e, "Simple Sync startup import failed"),
                     _ => {}
@@ -1033,6 +1048,19 @@ fn build_ui(app: &adw::Application, tray_manager: SharedTrayManager) {
                 glib::ControlFlow::Continue
             });
         }
+    }
+
+    // Saves that App Lock's encryption refuses are told to the user from here, not
+    // from the watcher's timer below: a failed watch must not hide it.
+    {
+        let window = window.gtk_window().downgrade();
+        glib::timeout_add_seconds_local(1, move || match window.upgrade() {
+            Some(window) => {
+                crate::app_lock::report_refused_save(&window);
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
     }
 
     // Merge connection files another process rewrote while this window is open
@@ -1438,6 +1466,18 @@ fn update_tray_state(
         last_state.session_count = session_count_u32;
     }
 
+    // The menu shows connection names, so it lists none while locked. Zeroed
+    // hashes bring the lists back on the first sync after the unlock.
+    if crate::app_lock::is_locked() {
+        if last_state.connections_hash != 0 || last_state.favorites_hash != 0 {
+            tray.set_recent_connections(Vec::new());
+            tray.set_favorites(Vec::new());
+            last_state.connections_hash = 0;
+            last_state.favorites_hash = 0;
+        }
+        return;
+    }
+
     // Update recent connections only if connection list has changed
     // Use DefaultHasher for a proper dirty check instead of a simple sum
     let connections_hash = {
@@ -1603,10 +1643,9 @@ fn setup_tray_handling(
                 break;
             }
 
-            let tray_ref = tray_for_msgs.borrow();
-            let Some(tray) = tray_ref.as_ref() else {
+            if tray_for_msgs.borrow().is_none() {
                 break;
-            };
+            }
 
             // This path had no logging at all, which is why a tray item that did
             // nothing was indistinguishable from a click that never arrived: the
@@ -1614,34 +1653,39 @@ fn setup_tray_handling(
             // because the message is logged before anything can silently fail.
             tracing::debug!(?msg, "handling tray message");
 
+            // Quit goes through its action, which knows about the lock. Anything
+            // else would show or start something.
+            if crate::app_lock::is_locked() {
+                if matches!(msg, TrayMessage::Quit) {
+                    gio::prelude::ActionGroupExt::activate_action(&app, "quit", None);
+                } else {
+                    crate::app_lock::present();
+                }
+                continue;
+            }
+
             match msg {
                 TrayMessage::ShowWindow => {
                     if let Some(win) = window_for_msgs.upgrade() {
                         crate::tray::present_activated(&win);
                     }
-                    tray.set_window_visible(true);
-                }
-                TrayMessage::HideWindow => {
-                    if let Some(win) = window_for_msgs.upgrade() {
-                        win.set_visible(false);
-                    }
-                    tray.set_window_visible(false);
                 }
                 TrayMessage::ToggleWindow => {
+                    // A window behind others is visible too, and hiding it then
+                    // is the opposite of what the click asks for: only the
+                    // window the user is working in hides (as KDE's own
+                    // status notifier items do); any other comes to the front.
                     if let Some(win) = window_for_msgs.upgrade() {
-                        if win.is_visible() {
+                        if win.is_visible() && win.is_active() {
                             win.set_visible(false);
-                            tray.set_window_visible(false);
                         } else {
                             crate::tray::present_activated(&win);
-                            tray.set_window_visible(true);
                         }
                     }
                 }
                 TrayMessage::Connect(conn_id) => {
                     if let Some(win) = window_for_msgs.upgrade() {
                         crate::tray::present_activated(&win);
-                        tray.set_window_visible(true);
                         gio::prelude::ActionGroupExt::activate_action(
                             &win,
                             TRAY_CONNECT_ACTION,
@@ -1652,7 +1696,6 @@ fn setup_tray_handling(
                 TrayMessage::QuickConnect => {
                     if let Some(win) = window_for_msgs.upgrade() {
                         crate::tray::present_activated(&win);
-                        tray.set_window_visible(true);
                         gio::prelude::ActionGroupExt::activate_action(
                             &win,
                             TRAY_QUICK_CONNECT_ACTION,
@@ -1663,20 +1706,12 @@ fn setup_tray_handling(
                 TrayMessage::LocalShell => {
                     if let Some(win) = window_for_msgs.upgrade() {
                         crate::tray::present_activated(&win);
-                        tray.set_window_visible(true);
                         gio::prelude::ActionGroupExt::activate_action(
                             &win,
                             TRAY_LOCAL_SHELL_ACTION,
                             None,
                         );
                     }
-                }
-                TrayMessage::About => {
-                    if let Some(win) = window_for_msgs.upgrade() {
-                        crate::tray::present_activated(&win);
-                        tray.set_window_visible(true);
-                    }
-                    gio::prelude::ActionGroupExt::activate_action(&app, "about", None);
                 }
                 TrayMessage::Quit => {
                     // Route through the `quit` action rather than calling
@@ -1716,7 +1751,6 @@ fn setup_tray_handling(
                         && let Some(win) = window_for_msgs.upgrade()
                     {
                         crate::tray::present_activated(&win);
-                        tray.set_window_visible(true);
                     }
                     gio::prelude::ActionGroupExt::activate_action(&app, "quit", None);
                 }
@@ -1725,9 +1759,12 @@ fn setup_tray_handling(
     });
 
     // --- Slow state sync (2 seconds) ---
-    // Updates session count, recent connections, and window visibility
-    // with dirty-flag tracking.
+    // Updates session count and recent connections with dirty-flag tracking.
     let state_clone = state;
+    {
+        let state = state_clone.clone();
+        crate::app_lock::on_lock(move || crate::state::forget_all_cached_credentials(&state));
+    }
     let tray_for_state = tray_manager;
     let state_cache = std::rc::Rc::new(std::cell::RefCell::new(TrayStateCache::default()));
     let window_for_state = window.gtk_window().downgrade();
@@ -1738,13 +1775,11 @@ fn setup_tray_handling(
         let Some(tray) = tray_ref.as_ref() else {
             return glib::ControlFlow::Continue;
         };
-        let Some(win) = window_for_state.upgrade() else {
+        if window_for_state.upgrade().is_none() {
             // Window has been finalized — stop polling to avoid
             // touching stale GTK objects.
             return glib::ControlFlow::Break;
-        };
-        // Sync window visibility so tray menu shows correct Show/Hide label
-        tray.set_window_visible(win.is_visible());
+        }
         // Same count the quit confirmation uses, so the tray and the dialog
         // never disagree about how many sessions are open.
         let external = crate::window::external_session_registry().map_or(0, |r| r.active_count());
@@ -2086,7 +2121,7 @@ fn render_secret_backend_banner(
                 &[&crate::vault_ops::backend_display_name(backend)],
             ));
             banner.set_button_label(Some(&crate::i18n::i18n("Unlock…")));
-            banner.set_action_name(Some("win.open-keepass"));
+            banner.set_action_name(Some("win.unlock-default-backend"));
             banner.set_revealed(true);
             return;
         }
@@ -2252,6 +2287,11 @@ fn setup_app_actions(
             notebook_for_quit.detached_count(),
             external_open,
         );
+        if open_sessions > 0 && crate::app_lock::is_locked() {
+            tracing::debug!(open_sessions, "quit refused while locked");
+            crate::app_lock::refuse_quit();
+            return;
+        }
         if open_sessions > 0 {
             // Ctrl+Q can be pressed in a detached window, which is a real
             // application window: parent the dialog there so it is not raised
@@ -2385,6 +2425,10 @@ const TERMINAL_CONFLICTING_ACTIONS: &[&str] = &[
 /// See: <https://github.com/totoshko88/RustConn/issues/4>
 pub fn apply_keybindings(app: &adw::Application, state: &SharedAppState) {
     let keybinding_settings = with_state(state, |s| s.settings().keybindings.clone());
+    register_keybindings(app, &keybinding_settings);
+}
+
+fn register_keybindings(app: &adw::Application, keybinding_settings: &KeybindingSettings) {
     let defaults = rustconn_core::default_keybindings();
 
     for def in &defaults {
@@ -2396,11 +2440,13 @@ pub fn apply_keybindings(app: &adw::Application, state: &SharedAppState) {
 /// Enables or disables keyboard passthrough mode.
 ///
 /// When passthrough is enabled, all keybindings are removed except those in
-/// `passthrough_exceptions` (toggle itself, quit, fullscreen by default).
+/// `passthrough_exceptions` (only the toggle itself by default).
 /// This allows all key combinations to reach the VTE terminal or embedded
 /// viewer without being intercepted by the application.
 ///
-/// When passthrough is disabled, all keybindings are restored from settings.
+/// When passthrough is disabled, all keybindings are restored from settings. The
+/// toggle is usually pressed in a session, which keeps the focus and so sends no
+/// focus event; the accelerators that collide with it are suspended again here.
 ///
 /// Per-connection command-macro accels are not in that table; the
 /// `win.toggle-passthrough` handler asks `window::macro_dispatch` to drop and
@@ -2411,7 +2457,8 @@ pub fn apply_keybindings(app: &adw::Application, state: &SharedAppState) {
 /// suspended separately — the header-bar menu button's `primary` property and
 /// `TerminalNotebook::set_keyboard_passthrough` (see the
 /// `win.toggle-passthrough` action handler). Compositor shortcuts (Alt+Tab,
-/// Super) never reach the application at all and are not affected.
+/// Super) never reach the application on their own; the focused session asks
+/// for them, see `TerminalNotebook::attach_shortcut_inhibit`.
 pub fn set_passthrough(app: &adw::Application, state: &SharedAppState, enable: bool) {
     if enable {
         let exceptions = with_state(state, |s| {
@@ -2431,8 +2478,30 @@ pub fn set_passthrough(app: &adw::Application, state: &SharedAppState, enable: b
             }
         }
     } else {
-        apply_keybindings(app, state);
+        let (keybindings, keeps_ctrl) = with_state(state, |s| {
+            let settings = s.settings();
+            (
+                settings.keybindings.clone(),
+                settings.ui.terminal_passthrough_ctrl,
+            )
+        });
+        leave_passthrough(app, &keybindings, keeps_ctrl && TERMINAL_FOCUSED.get());
     }
+}
+
+/// Registers every accelerator again, except the ones the focused session uses when
+/// `in_session` is set.
+fn leave_passthrough(app: &adw::Application, keybindings: &KeybindingSettings, in_session: bool) {
+    register_keybindings(app, keybindings);
+    if in_session {
+        suspend_accels(app, keybindings);
+    }
+}
+
+/// Records whether a terminal or embedded viewer has the keyboard focus, for
+/// [`set_passthrough`].
+pub fn set_terminal_focused(focused: bool) {
+    TERMINAL_FOCUSED.set(focused);
 }
 
 /// Suspends the single-`<Control>` accelerators that collide with the terminal.
@@ -2447,6 +2516,10 @@ pub fn set_passthrough(app: &adw::Application, state: &SharedAppState, enable: b
 /// [`restore_terminal_accels`] when focus leaves the terminal.
 pub fn suspend_terminal_accels(app: &adw::Application, state: &SharedAppState) {
     let keybinding_settings = with_state(state, |s| s.settings().keybindings.clone());
+    suspend_accels(app, &keybinding_settings);
+}
+
+fn suspend_accels(app: &adw::Application, keybinding_settings: &KeybindingSettings) {
     let defaults = rustconn_core::default_keybindings();
 
     for def in &defaults {
@@ -2539,7 +2612,7 @@ fn open_user_guide(parent: Option<&gtk4::Window>) {
         }
         tracing::warn!(%error, url = USER_GUIDE_URL, "could not open the user guide");
         crate::toast::show_error_toast_on_active_window(&crate::i18n::i18n_f(
-            "Failed to open URL: {}",
+            "The user guide could not be opened. Check your default browser and try again. Details: {}",
             &[&error.to_string()],
         ));
     });
@@ -2563,11 +2636,31 @@ fn debug_log_command(flatpak: bool) -> String {
 /// Explains how to collect a debug log and offers to copy the command.
 fn show_debug_log_dialog(parent: &gtk4::Window) {
     let command = debug_log_command(rustconn_core::flatpak::is_flatpak());
-    let body = crate::i18n::i18n_f(
-        "Quit RustConnRu, then run this in a terminal and reproduce the problem:\n\n{}\n\nThe log is written to rustconn.log in the current directory. Passwords are never logged, but the log contains host names, user names and file paths. Read it before you share it.",
-        &[&command],
+    let body = gettext(
+        "Quit RustConnRu, then run this command in a terminal and reproduce the problem. The log is written to rustconn.log in the current directory. Passwords are never logged, but the log contains host names, user names and file paths. Read it before you share it.",
     );
     let dialog = adw::AlertDialog::new(Some(&gettext("Debug Logging")), Some(&body));
+    // The command is a long unbroken line: show it in a scrollable monospace
+    // view instead of in the wrapped body text.
+    let text_view = gtk4::TextView::builder()
+        .buffer(&gtk4::TextBuffer::builder().text(&command).build())
+        .editable(false)
+        .monospace(true)
+        .wrap_mode(gtk4::WrapMode::Char)
+        .top_margin(8)
+        .bottom_margin(8)
+        .left_margin(8)
+        .right_margin(8)
+        .build();
+    text_view.set_accessible_role(gtk4::AccessibleRole::Label);
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .max_content_width(560)
+        .max_content_height(160)
+        .propagate_natural_height(true)
+        .child(&text_view)
+        .build();
+    scrolled.add_css_class("card");
+    dialog.set_extra_child(Some(&scrolled));
     dialog.add_response("close", &gettext("Close"));
     dialog.add_response("copy", &gettext("Copy Command"));
     dialog.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
@@ -2631,6 +2724,8 @@ Serial, Kubernetes, and Zero Trust connections from a single application.",
             "Henrik https://github.com/h3nnes",
             "cocide https://github.com/cocide",
             "Austin Eschweiler https://github.com/Eschguy",
+            "Mark · me@alsogamer.com https://github.com/alsoGAMER",
+            "roms2000 https://github.com/roms2000",
         ])
         // The attribution in this line and the "Made in Ukraine" section
         // below are the Appropriate Legal Notices that NOTICE (GPL-3.0
@@ -2959,8 +3054,12 @@ pub fn install_layout_independent_accels(window: &adw::ApplicationWindow, app: &
 #[cfg(test)]
 mod tests {
     use super::{
-        TRAY_CONNECT_ACTION, TRAY_LOCAL_SHELL_ACTION, TRAY_QUICK_CONNECT_ACTION, lock_event,
+        TRAY_CONNECT_ACTION, TRAY_LOCAL_SHELL_ACTION, TRAY_QUICK_CONNECT_ACTION, leave_passthrough,
+        lock_event,
     };
+    use adw::prelude::*;
+    use libadwaita as adw;
+    use rustconn_core::config::KeybindingSettings;
     use rustconn_core::lock_events::LockEvent;
     use rustconn_lock_sys::LockSignal;
 
@@ -3019,5 +3118,31 @@ mod tests {
             TRAY_CONNECT_ACTION, "connect",
             "`connect` acts on the sidebar selection and ignores the id"
         );
+    }
+
+    /// The passthrough toggle is pressed in a session, which keeps the focus: its
+    /// readline chords must not start closing tabs again.
+    #[test]
+    #[ignore = "initialises GTK: needs a display and its own process; run with xvfb-run -a scripts/run-ignored-gui-tests.sh"]
+    fn leaving_passthrough_in_a_session_keeps_ctrl_chords_with_it() {
+        if adw::init().is_err() {
+            return;
+        }
+        let app = adw::Application::builder()
+            .application_id("io.github.zbndev.RustConnRu.Test.LeavePassthrough")
+            .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        let _ = app.register(None::<&gtk4::gio::Cancellable>);
+        let keybindings = KeybindingSettings::default();
+        let closes_tab = |app: &adw::Application| {
+            app.accels_for_action("win.close-tab")
+                .iter()
+                .any(|accel| accel == "<Control>w")
+        };
+
+        leave_passthrough(&app, &keybindings, true);
+        assert!(!closes_tab(&app), "Ctrl+W belongs to the focused session");
+        leave_passthrough(&app, &keybindings, false);
+        assert!(closes_tab(&app), "outside a session Ctrl+W closes the tab");
     }
 }

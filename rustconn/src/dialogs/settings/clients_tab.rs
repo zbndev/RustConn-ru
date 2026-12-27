@@ -193,21 +193,41 @@ pub fn create_clients_page() -> adw::PreferencesPage {
             ))
             .active(use_openh264)
             .build();
-        use_row.connect_active_notify(|row| {
+        // `set_active` below re-enters this handler; the flag stops that second
+        // call from saving again.
+        let reverting = std::rc::Rc::new(std::cell::Cell::new(false));
+        use_row.connect_active_notify(move |row| {
+            if reverting.get() {
+                return;
+            }
             let enabled = row.is_active();
-            if let Ok(manager) = rustconn_core::config::ConfigManager::new()
-                && let Ok(mut settings) = manager.load_settings()
-            {
-                settings.connection.use_openh264 = enabled;
-                if let Err(e) = manager.save_settings(&settings) {
+            let saved = rustconn_core::config::ConfigManager::new()
+                .and_then(|manager| {
+                    let mut settings = manager.load_settings()?;
+                    settings.connection.use_openh264 = enabled;
+                    manager.save_settings(&settings)
+                });
+            match saved {
+                Ok(()) => {
+                    rustconn_core::rdp_client::openh264_download::set_openh264_enabled(enabled);
+                }
+                Err(e) => {
                     tracing::error!(?e, "Failed to persist use_openh264");
-                    crate::toast::show_error_toast_on_active_window(&i18n_f(
-                        "Could not save the hardware acceleration setting: {}",
-                        &[&e.to_string()],
-                    ));
+                    // Keep the switch and the running state equal to what is on
+                    // disk, then tell the user in a dialog that stays until read.
+                    reverting.set(true);
+                    row.set_active(!enabled);
+                    reverting.set(false);
+                    crate::alert::show_error(
+                        row,
+                        &i18n("Could not save the setting"),
+                        &i18n_f(
+                            "Use OpenH264 was not changed because the settings file could not be written: {}",
+                            &[&e.to_string()],
+                        ),
+                    );
                 }
             }
-            rustconn_core::rdp_client::openh264_download::set_openh264_enabled(enabled);
         });
         codec_group.add(&use_row);
 
@@ -440,25 +460,22 @@ fn build_h264_codec_row() -> adw::ActionRow {
     {
         let status_label = status_label.clone();
         let download_button = download_button.clone();
-        remove_button.connect_clicked(move |btn| {
-            use rustconn_core::rdp_client::openh264_download;
-            match openh264_download::remove_openh264() {
-                Ok(_) => {
-                    openh264_download::invalidate_loader_cache();
-                    status_label.set_label("");
-                    status_label.remove_css_class("success");
-                    status_label.remove_css_class("error");
-                    status_label.set_tooltip_text(None);
-                    download_button.set_visible(true);
-                    download_button.set_sensitive(true);
-                    btn.set_visible(false);
-                }
-                Err(error) => {
-                    tracing::error!(?error, "OpenH264 remove failed");
-                    status_label.set_label(&i18n("Remove failed"));
-                    status_label.add_css_class("error");
-                    status_label.set_tooltip_text(Some(&error.to_string()));
-                }
+        remove_button.connect_clicked(move |btn| match openh264_download::remove_openh264() {
+            Ok(_) => {
+                openh264_download::invalidate_loader_cache();
+                status_label.set_label("");
+                status_label.remove_css_class("success");
+                status_label.remove_css_class("error");
+                status_label.set_tooltip_text(None);
+                download_button.set_visible(true);
+                download_button.set_sensitive(true);
+                btn.set_visible(false);
+            }
+            Err(error) => {
+                tracing::error!(?error, "OpenH264 remove failed");
+                status_label.set_label(&i18n("Remove failed"));
+                status_label.add_css_class("error");
+                status_label.set_tooltip_text(Some(&error.to_string()));
             }
         });
     }

@@ -507,9 +507,7 @@ pub fn create_terminal_page() -> (
     // Confirm multi-line paste (pastejacking guard; issue #399)
     let confirm_multiline_paste_row = adw::SwitchRow::builder()
         .title(i18n("Confirm multi-line paste"))
-        .subtitle(i18n(
-            "Show a preview and ask before pasting text that spans multiple lines",
-        ))
+        .subtitle(super::search_hints::multiline_paste_subtitle())
         .build();
     behavior_group.add(&confirm_multiline_paste_row);
 
@@ -1041,8 +1039,9 @@ fn show_theme_editor(
 
     let scrolled = gtk4::ScrolledWindow::builder()
         .child(&content)
-        .min_content_width(420)
+        .min_content_width(280)
         .max_content_width(480)
+        .propagate_natural_width(true)
         .min_content_height(400)
         .max_content_height(500)
         .propagate_natural_height(true)

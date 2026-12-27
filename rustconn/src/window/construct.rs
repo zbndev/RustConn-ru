@@ -62,6 +62,18 @@ impl MainWindow {
             menu_button,
             header_title,
         ) = ui::create_header_bar();
+        let (show_quick_connect, show_search) = with_state(&state, |s| {
+            let ui = &s.settings().ui;
+            (ui.show_header_quick_connect, ui.show_header_search)
+        });
+        for (name, visible) in [
+            (HEADER_QUICK_CONNECT, show_quick_connect),
+            (HEADER_SEARCH, show_search),
+        ] {
+            if let Some(button) = find_named(header_bar.upcast_ref(), name) {
+                button.set_visible(visible);
+            }
+        }
 
         // Mirror the window title into the header bar's centre label so the
         // active connection name (issue #211) is visible there too, not only in
@@ -482,14 +494,16 @@ impl MainWindow {
         // Focus-based accelerator suspend (#197): when the VTE gains focus,
         // suspend the single-Ctrl accelerators that collide with readline
         // chords; restore them from settings when focus leaves. Honors the
-        // `terminal_passthrough_ctrl` setting live (off → leave accels as-is,
-        // composing with the global passthrough). A weak `app` ref avoids a
+        // `terminal_passthrough_ctrl` setting live (off → leave accels as-is).
+        // In global passthrough the accelerators are already gone, and both
+        // branches would register some of them again. A weak `app` ref avoids a
         // reference cycle (the application owns the window).
         {
             let state_for_focus = state.clone();
             let app_weak = app.downgrade();
             let window_for_focus = window.downgrade();
             terminal_notebook.set_on_terminal_focus(move |focused| {
+                crate::app::set_terminal_focused(focused);
                 // Command-macro accels live only while a terminal has focus, and
                 // follow focus between split panes; the dispatcher re-reads the
                 // focused session on the next idle.
@@ -499,7 +513,7 @@ impl MainWindow {
                 let passthrough = with_state(&state_for_focus, |s| {
                     s.settings().ui.terminal_passthrough_ctrl
                 });
-                if !passthrough {
+                if !passthrough || crate::app::passthrough_active() {
                     return;
                 }
                 let Some(app) = app_weak.upgrade() else {
@@ -594,138 +608,157 @@ impl MainWindow {
             let sidebar_for_reconnect = sidebar.clone();
             let monitoring_for_reconnect = monitoring.clone();
             let activity_for_reconnect = activity_coordinator.clone();
-            terminal_notebook.set_on_reconnect(move |session_id, connection_id| {
-                let Some(notebook_for_reconnect) = notebook_for_reconnect.upgrade() else {
-                    return;
-                };
-                tracing::info!(
-                    %session_id,
-                    %connection_id,
-                    "Reconnecting session in-place"
-                );
-
-                // Determine the protocol of the disconnected session
-                let protocol = notebook_for_reconnect
-                    .get_session_info(session_id)
-                    .map(|info| info.protocol.clone());
-
-                // A local shell has no saved connection to dial again: start a
-                // new shell in the same terminal.
-                if protocol.as_deref() == Some(LOCAL_SHELL_PROTOCOL) {
-                    if notebook_for_reconnect.prepare_for_reconnect(session_id) {
-                        let terminal_settings = state_for_reconnect
-                            .try_borrow()
-                            .map(|s| s.settings().terminal.clone())
-                            .unwrap_or_default();
-                        Self::start_local_shell_process(
-                            &notebook_for_reconnect,
-                            session_id,
-                            &terminal_settings,
-                        );
-                    }
-                    return;
-                }
-
-                // For VTE-based sessions, reconnect in-place (reuse existing tab)
-                let is_vte_protocol = protocol.as_deref().is_some_and(|p| {
-                    p == "ssh"
-                        || p == "telnet"
-                        || p == "winrm"
-                        || p == "serial"
-                        || p == "kubernetes"
-                        || p == "mosh"
-                        || p.starts_with("zerotrust")
-                });
-                if is_vte_protocol {
-                    let success = if protocol.as_deref() == Some("ssh") {
-                        protocols::reconnect_ssh_in_place(
-                            &state_for_reconnect,
-                            &notebook_for_reconnect,
-                            &sidebar_for_reconnect,
-                            &monitoring_for_reconnect,
-                            session_id,
-                            connection_id,
-                        )
-                    } else {
-                        protocols::reconnect_generic_vte_in_place(
-                            &state_for_reconnect,
-                            &notebook_for_reconnect,
-                            &sidebar_for_reconnect,
-                            session_id,
-                            connection_id,
-                        )
-                    };
-                    if success {
-                        // In-place reconnect reuses the terminal, so the VTE
-                        // signal handlers persist; only the coordinator session
-                        // entry must be recreated so monitoring/menu resume.
-                        Self::reactivate_activity_monitoring(
-                            &state_for_reconnect,
-                            &activity_for_reconnect,
-                            connection_id,
-                            session_id,
-                        );
+            let reconnect = Rc::new(
+                move |session_id: Uuid, connection_id: Uuid, refresh: bool| {
+                    let Some(notebook_for_reconnect) = notebook_for_reconnect.upgrade() else {
                         return;
-                    }
-                    tracing::warn!(
+                    };
+                    tracing::info!(
                         %session_id,
-                        "In-place reconnect failed, falling back to close+create"
+                        %connection_id,
+                        "Reconnecting session in-place"
                     );
-                }
 
-                // Snapshot placement before close tears down the old tab/window.
-                let was_detached = notebook_for_reconnect.is_detached(session_id);
-                let presentation = was_detached.then(|| {
-                    detached_window_registry()
-                        .and_then(|registry| registry.presentation(session_id))
-                        .unwrap_or_default()
-                });
-                let tab_position = if was_detached {
-                    None
-                } else {
-                    let sessions = notebook_for_reconnect.sessions_map();
-                    let sessions_ref = sessions.borrow();
-                    sessions_ref
-                        .get(&session_id)
-                        .map(|page| notebook_for_reconnect.tab_view().page_position(page))
-                };
+                    // A refresh drops every cached copy of the credentials first.
+                    // The in-place paths below do not resolve credentials again, so
+                    // a refresh always takes the close and start path.
+                    if refresh {
+                        crate::state::forget_cached_credentials(
+                            &state_for_reconnect,
+                            connection_id,
+                        );
+                    }
 
-                notebook_for_reconnect.close_tab(session_id);
+                    // Determine the protocol of the disconnected session
+                    let protocol = notebook_for_reconnect
+                        .get_session_info(session_id)
+                        .map(|info| info.protocol.clone());
 
-                let notebook_for_observer = Rc::downgrade(&notebook_for_reconnect);
-                let observer = types::SessionStartObserver::new(move |new_session_id| {
-                    let Some(notebook) = notebook_for_observer.upgrade() else {
-                        return;
-                    };
-                    if let Some(presentation) = presentation {
-                        if !notebook.request_detach(new_session_id, presentation) {
-                            tracing::warn!(
-                                session = %new_session_id,
-                                "could not restore detached placement after reconnect"
+                    // A local shell has no saved connection to dial again: start a
+                    // new shell in the same terminal.
+                    if protocol.as_deref() == Some(LOCAL_SHELL_PROTOCOL) {
+                        if notebook_for_reconnect.prepare_for_reconnect(session_id) {
+                            let terminal_settings = state_for_reconnect
+                                .try_borrow()
+                                .map(|s| s.settings().terminal.clone())
+                                .unwrap_or_default();
+                            Self::start_local_shell_process(
+                                &notebook_for_reconnect,
+                                session_id,
+                                &terminal_settings,
                             );
                         }
-                    } else if let Some(original_pos) = tab_position {
-                        let page = notebook
-                            .sessions_map()
-                            .borrow()
-                            .get(&new_session_id)
-                            .cloned();
-                        if let Some(page) = page {
-                            notebook.tab_view().reorder_page(&page, original_pos);
-                        }
+                        return;
                     }
-                });
 
-                Self::start_connection_with_credential_resolution_observed(
-                    state_for_reconnect.clone(),
-                    notebook_for_reconnect,
-                    split_view_for_reconnect.clone(),
-                    sidebar_for_reconnect.clone(),
-                    monitoring_for_reconnect.clone(),
-                    connection_id,
-                    Some(activity_for_reconnect.clone()),
-                    Some(observer),
-                );
+                    // For VTE-based sessions, reconnect in-place (reuse existing tab)
+                    let is_vte_protocol = protocol.as_deref().is_some_and(|p| {
+                        p == "ssh"
+                            || p == "telnet"
+                            || p == "winrm"
+                            || p == "serial"
+                            || p == "kubernetes"
+                            || p == "mosh"
+                            || p.starts_with("zerotrust")
+                    });
+                    if is_vte_protocol && !refresh {
+                        let success = if protocol.as_deref() == Some("ssh") {
+                            protocols::reconnect_ssh_in_place(
+                                &state_for_reconnect,
+                                &notebook_for_reconnect,
+                                &sidebar_for_reconnect,
+                                &monitoring_for_reconnect,
+                                session_id,
+                                connection_id,
+                            )
+                        } else {
+                            protocols::reconnect_generic_vte_in_place(
+                                &state_for_reconnect,
+                                &notebook_for_reconnect,
+                                &sidebar_for_reconnect,
+                                session_id,
+                                connection_id,
+                            )
+                        };
+                        if success {
+                            // In-place reconnect reuses the terminal, so the VTE
+                            // signal handlers persist; only the coordinator session
+                            // entry must be recreated so monitoring/menu resume.
+                            Self::reactivate_activity_monitoring(
+                                &state_for_reconnect,
+                                &activity_for_reconnect,
+                                connection_id,
+                                session_id,
+                            );
+                            return;
+                        }
+                        tracing::warn!(
+                            %session_id,
+                            "In-place reconnect failed, falling back to close+create"
+                        );
+                    }
+
+                    // Snapshot placement before close tears down the old tab/window.
+                    let was_detached = notebook_for_reconnect.is_detached(session_id);
+                    let presentation = was_detached.then(|| {
+                        detached_window_registry()
+                            .and_then(|registry| registry.presentation(session_id))
+                            .unwrap_or_default()
+                    });
+                    let tab_position = if was_detached {
+                        None
+                    } else {
+                        let sessions = notebook_for_reconnect.sessions_map();
+                        let sessions_ref = sessions.borrow();
+                        sessions_ref
+                            .get(&session_id)
+                            .map(|page| notebook_for_reconnect.tab_view().page_position(page))
+                    };
+
+                    notebook_for_reconnect.close_tab(session_id);
+
+                    let notebook_for_observer = Rc::downgrade(&notebook_for_reconnect);
+                    let observer = types::SessionStartObserver::new(move |new_session_id| {
+                        let Some(notebook) = notebook_for_observer.upgrade() else {
+                            return;
+                        };
+                        if let Some(presentation) = presentation {
+                            if !notebook.request_detach(new_session_id, presentation) {
+                                tracing::warn!(
+                                    session = %new_session_id,
+                                    "could not restore detached placement after reconnect"
+                                );
+                            }
+                        } else if let Some(original_pos) = tab_position {
+                            let page = notebook
+                                .sessions_map()
+                                .borrow()
+                                .get(&new_session_id)
+                                .cloned();
+                            if let Some(page) = page {
+                                notebook.tab_view().reorder_page(&page, original_pos);
+                            }
+                        }
+                    });
+
+                    Self::start_connection_with_credential_resolution_observed(
+                        state_for_reconnect.clone(),
+                        notebook_for_reconnect,
+                        split_view_for_reconnect.clone(),
+                        sidebar_for_reconnect.clone(),
+                        monitoring_for_reconnect.clone(),
+                        connection_id,
+                        Some(activity_for_reconnect.clone()),
+                        Some(observer),
+                    );
+                },
+            );
+            let reconnect_plain = Rc::clone(&reconnect);
+            terminal_notebook.set_on_reconnect(move |session_id, connection_id| {
+                reconnect_plain(session_id, connection_id, false);
+            });
+            terminal_notebook.set_on_refresh_reconnect(move |session_id, connection_id| {
+                reconnect(session_id, connection_id, true);
             });
         }
 
@@ -781,15 +814,13 @@ impl MainWindow {
         // Create toast overlay — wraps the whole split view (set below).
         let toast_overlay = Rc::new(ToastOverlay::new());
 
-        // Content-panel layout: adw::ToolbarView carrying the header + banners
-        // above the terminal container. This is the content side of the split
+        // Content-panel layout: adw::ToolbarView carrying the header above the
+        // banners and the terminal container. This is the content side of the split
         // (NOT a window-level full-width bar).
         let toolbar_view = adw::ToolbarView::new();
         // The header goes in through the fullscreen chrome, which hides it — and
-        // the tab bar it adopts in fullscreen — as one block (issue #354). It
-        // must stay the first top bar, above the banners.
-        let fullscreen_chrome = fullscreen_header::Chrome::new(&header_bar);
-        toolbar_view.add_top_bar(fullscreen_chrome.widget());
+        // the tab bar it adopts in fullscreen — as one block (issue #354).
+        let fullscreen_chrome = fullscreen_header::Chrome::new(&header_bar, &window);
 
         // Persistent banner for config files startup could not read, or found
         // written by a newer RustConn (GNOME HIG: a state that needs attention
@@ -801,7 +832,6 @@ impl MainWindow {
         config_banner.connect_button_clicked(|banner| {
             banner.set_revealed(false);
         });
-        toolbar_view.add_top_bar(&config_banner);
 
         // Persistent banner for cloud sync failures (GNOME HIG: a state
         // that needs attention belongs in a banner, not a transient toast).
@@ -812,7 +842,6 @@ impl MainWindow {
         sync_banner.connect_button_clicked(|banner| {
             banner.set_revealed(false);
         });
-        toolbar_view.add_top_bar(&sync_banner);
 
         // Persistent banner warning that the preferred secret backend cannot
         // store passwords (GNOME HIG: keyring-unavailable is a state that
@@ -823,8 +852,8 @@ impl MainWindow {
         let secret_banner = crate::toast::plain_banner("");
         //
         // The button activates the banner's own action, which the verdict sets:
-        // `win.settings` for a fault, `win.open-keepass` (the unlock dialog while
-        // the backend is locked) for the manual-unlock reminder. Only the first
+        // `win.settings` for a fault, `win.unlock-default-backend` (the unlock
+        // dialog while the backend is locked) for the manual-unlock reminder. Only the first
         // is dismissed on click; the second goes away when the unlock re-checks.
         secret_banner.set_button_label(Some(&crate::i18n::i18n("Open Settings")));
         secret_banner.set_action_name(Some("win.settings"));
@@ -833,7 +862,6 @@ impl MainWindow {
                 banner.set_revealed(false);
             }
         });
-        toolbar_view.add_top_bar(&secret_banner);
 
         // Persistent banner shown at startup when the previous run left a Rust
         // panic crash log (W5). GNOME HIG: a past failure the user should know
@@ -893,7 +921,6 @@ impl MainWindow {
         } else {
             crash_banner.set_revealed(false);
         }
-        toolbar_view.add_top_bar(&crash_banner);
 
         // Persistent banner shown while a `keepassxc-cli` run blocks on a
         // hardware-key touch (issue #350). GTK widgets are !Send, so the
@@ -904,7 +931,6 @@ impl MainWindow {
         let touch_banner = crate::toast::plain_banner(&crate::i18n::i18n(
             "Touch your hardware key to unlock the password database",
         ));
-        toolbar_view.add_top_bar(&touch_banner);
         {
             // true = a touch-waiting run started, false = it ended. One run can
             // be challenged twice (open + save), and several may overlap, so we
@@ -946,11 +972,21 @@ impl MainWindow {
                 gio::prelude::ActionGroupExt::activate_action(&win, "toggle-group-broadcast", None);
             }
         });
-        toolbar_view.add_top_bar(&group_broadcast_banner);
 
-        // The content panel's body is the terminal container (header + banners
-        // sit above it in this same toolbar view).
-        toolbar_view.set_content(Some(&terminal_container));
+        // The banners from top to bottom, then the terminal container.
+        fullscreen_header::fill_panel(
+            &toolbar_view,
+            &fullscreen_chrome,
+            &[
+                &config_banner,
+                &sync_banner,
+                &secret_banner,
+                &crash_banner,
+                &touch_banner,
+                &group_broadcast_banner,
+            ],
+            &terminal_container,
+        );
 
         // The content toolbar view IS the split's content side; the sidebar
         // side carries its own headerbar. The split then wraps in the toast
@@ -970,17 +1006,20 @@ impl MainWindow {
 
         window.set_content(Some(tab_overview));
 
-        // Fullscreen hides the header bar, the tab bar and the sidebar — the
-        // banners stay — and brings the bars back on a top-edge hover, F10 or a tab
-        // switch (issue #354).
-        fullscreen_header::install(
+        // Placed before the fullscreen chrome takes `fullscreen_chrome`: the
+        // dock needs its rows (issue #606).
+        if let Some(dock) = tab_dock::TabDock::new(
             &window,
-            &toolbar_view,
             &overlay_split_view,
-            fullscreen_chrome,
-            &menu_button,
-            &terminal_notebook,
-        );
+            terminal_notebook.tab_bar(),
+            terminal_notebook.widget(),
+            fullscreen_chrome.rows(),
+            &header_bar,
+        ) {
+            dock.install();
+        } else {
+            tracing::warn!("Header bar has no button boxes; tabs stay in their own row");
+        }
 
         // Adaptive layout breakpoints (#204).
         //
@@ -1003,75 +1042,81 @@ impl MainWindow {
         // a second drag to continue (the reported jank). The content header
         // holds only session/window actions since 0.23 (the list actions moved
         // to the sidebar and the primary menu):
-        // - medium ≤ 820sp: collapse + hide the sidebar (F9-style) and hide the
-        //   two split buttons (`MEDIUM_HIDDEN`).
-        // - narrow ≤ 600sp: everything above, plus Settings and the Shell pill
-        //   (`NARROW_HIDDEN`), leaving the Sidebar toggle and the primary menu
-        //   beside the window controls. Both stay reachable from the menu.
+        // - medium ≤ 820sp: collapse + hide the sidebar (F9-style).
+        // - narrow ≤ 600sp: the same; the window is marked `.narrow`, which keeps
+        //   the tabs in their own row (`TabDock`) and the Shell button icon-only.
+        // - phone ≤ 480sp: the same, plus the two split buttons
+        //   (`PHONE_HIDDEN`); Settings and Shell stay (issue #606). The split
+        //   actions stay reachable from the tab menu.
+        // The merged compact row hides the split buttons itself (`TabDock`),
+        // through their box, so it does not fight these setters.
         // The sidebar is hidden (show-sidebar = false), not shown as an overlay,
         // when collapsed; F9 / the edge gesture still reveals it as an overlay.
         // Growing the window past a threshold restores the hidden setters.
-        let collapsed_val = true.to_value();
         let hide_flag = false.to_value();
         // The centre title ("RustConn") is hidden in both tiers so the freed
         // space guarantees room for the window controls at the minimum width.
         let title_widget = header_bar.title_widget();
 
-        let bp_medium = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            820.0,
-            adw::LengthUnit::Sp,
-        ));
-        bp_medium.add_setter(&overlay_split_view, "collapsed", Some(&collapsed_val));
-        bp_medium.add_setter(&overlay_split_view, "pin-sidebar", Some(&hide_flag));
-        bp_medium.add_setter(&overlay_split_view, "show-sidebar", Some(&hide_flag));
-        if let Some(title) = title_widget.as_ref() {
-            bp_medium.add_setter(title, "visible", Some(&hide_flag));
-        }
-        for action in MEDIUM_HIDDEN {
+        let tiers = fullscreen_header::add_collapsing_tiers(
+            &window,
+            &overlay_split_view,
+            title_widget.as_ref(),
+        );
+        let [_, bp_narrow, bp_phone] = tiers.clone();
+        for action in PHONE_HIDDEN {
             if let Some(btn) = Self::header_button(&header_bar, action) {
-                bp_medium.add_setter(&btn, "visible", Some(&hide_flag));
+                bp_phone.add_setter(&btn, "visible", Some(&hide_flag));
             }
         }
-        window.add_breakpoint(bp_medium);
 
-        let bp_narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            600.0,
-            adw::LengthUnit::Sp,
-        ));
-        bp_narrow.add_setter(&overlay_split_view, "collapsed", Some(&collapsed_val));
-        bp_narrow.add_setter(&overlay_split_view, "pin-sidebar", Some(&hide_flag));
-        bp_narrow.add_setter(&overlay_split_view, "show-sidebar", Some(&hide_flag));
-        if let Some(title) = title_widget.as_ref() {
-            bp_narrow.add_setter(title, "visible", Some(&hide_flag));
-        }
-        for action in NARROW_HIDDEN {
-            if let Some(btn) = Self::header_button(&header_bar, action) {
-                bp_narrow.add_setter(&btn, "visible", Some(&hide_flag));
-            }
-        }
-        // The Shell button stays at narrow width (removed from NARROW_HIDDEN),
-        // but its "Shell" text must give way to icon-only there. The label
-        // collapse lives in CSS keyed on `.compact`, which only engages when
-        // auto-compact is on — so mark the window `.narrow` on this breakpoint
-        // too, and CSS collapses `.shell-button-label` under either class. This
-        // is width-driven and independent of the compact preference (user
-        // request, 0.23.5 audit).
+        // Fullscreen hides the header bar, the tab bar and the sidebar — the
+        // banners stay — and brings the bars back on a top-edge hover, F10 or a tab
+        // switch (issue #354). The sidebar then opens over the session, which the
+        // tiers above do too, so the chrome has to know them.
+        fullscreen_header::install(
+            &window,
+            &toolbar_view,
+            &overlay_split_view,
+            tiers,
+            fullscreen_chrome,
+            &menu_button,
+            &terminal_notebook,
+        );
+
+        // `.narrow` marks both of the two narrowest tiers. Set from the current
+        // breakpoint rather than from each tier's apply/unapply: moving from
+        // one tier to the other would otherwise drop the class for a moment,
+        // and `TabDock` would merge the tabs into the header and split them
+        // again. The Shell button's "Shell" text collapses on `.narrow` (CSS)
+        // independently of the compact preference (user request, 0.23.5 audit).
         {
-            let win = window.clone();
-            bp_narrow.connect_apply(move |_| win.add_css_class("narrow"));
-            let win = window.clone();
-            bp_narrow.connect_unapply(move |_| win.remove_css_class("narrow"));
+            let narrow_tiers = [bp_narrow, bp_phone];
+            window.connect_current_breakpoint_notify(move |win| {
+                let narrow = win
+                    .current_breakpoint()
+                    .is_some_and(|bp| narrow_tiers.contains(&bp));
+                if narrow {
+                    win.add_css_class("narrow");
+                } else {
+                    win.remove_css_class("narrow");
+                }
+                // `.below-wide`: any tier applies (≤ 820sp). The merged compact
+                // row keeps the split buttons only above it (`TabDock`).
+                if win.current_breakpoint().is_some() {
+                    win.add_css_class("below-wide");
+                } else {
+                    win.remove_css_class("below-wide");
+                }
+            });
         }
-        window.add_breakpoint(bp_narrow);
 
-        // Pin the window's minimum width to the *measured* narrow-tier layout so
+        // Pin the window's minimum width to the *measured* phone-tier layout so
         // the window controls (min/max/close) are never clipped, regardless of
         // theme, font, locale or the compositor's decoration layout (#204).
         // Guessing this from button counts proved unreliable, so once the window
         // is mapped (and the window controls are realized) we temporarily hide
-        // exactly what the narrow tier hides, measure the real minimum width of
+        // exactly what the narrowest tier hides, measure the real minimum width of
         // the content, restore visibility, and set width-request to it. Runs
         // once. `AdwApplicationWindow` derives its minimum from width-request
         // when breakpoints are present, so this becomes the true floor.
@@ -1080,7 +1125,7 @@ impl MainWindow {
             if let Some(title) = header_bar.title_widget() {
                 widgets.push(title);
             }
-            for action in NARROW_HIDDEN {
+            for action in PHONE_HIDDEN {
                 if let Some(btn) = Self::header_button(&header_bar, action) {
                     widgets.push(btn.upcast());
                 }
@@ -1332,12 +1377,17 @@ impl MainWindow {
                     // few hundred folders; pass a borrowed slice if it grows.
                     let groups = state_ref.list_groups_owned();
                     let host = protocols::tab_title_host(&state_ref, connection);
-                    Some(rustconn_core::tab_title::TabTitleContext::for_connection(
+                    let mut context = rustconn_core::tab_title::TabTitleContext::for_connection(
                         state_ref.settings().ui.tab_title_format,
                         connection.group_id,
                         &groups,
                         Some(&host),
-                    ))
+                    );
+                    let environment =
+                        rustconn_core::models::effective_environment(connection, &groups);
+                    context.environment = crate::environment_ui::short_badge(&environment);
+                    context.production = environment.is_production();
+                    Some(context)
                 });
         }
 

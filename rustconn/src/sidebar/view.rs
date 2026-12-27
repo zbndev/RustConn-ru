@@ -167,28 +167,24 @@ pub fn show_context_menu_for_connection_item(
     // the sidebar already uses this to draw the split-membership marker
     // (issue #374).
     let in_split = item.split_color() >= 0;
-    let is_recording = if is_connected && !conn_id.is_empty() {
-        recording_checker
+    let is_recording = is_connected
+        && !conn_id.is_empty()
+        && recording_checker
             .borrow()
             .as_ref()
-            .is_some_and(|checker| checker(&conn_id))
-    } else {
-        false
-    };
+            .is_some_and(|checker| checker(&conn_id));
     // Whether this connection has MORE THAN ONE live session (issue #374).
     // With several sessions open for one connection (common when "open a new
     // session on every double-click" is on), the per-session sidebar controls
     // (Disconnect / Move to Own Tab / Move to New Window) are ambiguous — they
     // would act on an arbitrary one of the sessions — so they are hidden here
     // and remain available per-session in the tabs.
-    let has_multi_session = if is_connected && !conn_id.is_empty() {
-        multi_session_checker
+    let has_multi_session = is_connected
+        && !conn_id.is_empty()
+        && multi_session_checker
             .borrow()
             .as_ref()
-            .is_some_and(|checker| checker(&conn_id))
-    } else {
-        false
-    };
+            .is_some_and(|checker| checker(&conn_id));
     // Whether this connection has an active external-viewer session (issue
     // #209): gates the Disconnect / Stop tracking items (R5.1).
     let has_external_session = item.external_session();
@@ -285,6 +281,17 @@ pub fn setup_list_item(
     // icons, expanders or the fixed-size suffix indicators.
     label.add_css_class("sidebar-row-label");
     content_box.append(&label);
+
+    // Production cue: visible text, not only the tooltip. Shown by
+    // `append_environment_line`; sits right after the label so the trailing
+    // sync indicator stays the last child.
+    let env_pill = Label::new(Some(&i18n("PROD")));
+    env_pill.add_css_class("environment-pill");
+    env_pill.add_css_class("caption-heading");
+    env_pill.add_css_class("error");
+    env_pill.set_visible(false);
+    env_pill.set_margin_start(4);
+    content_box.append(&env_pill);
 
     let pin_icon = Image::from_icon_name("starred-symbolic");
     pin_icon.set_pixel_size(12);
@@ -619,8 +626,8 @@ pub fn bind_list_item(
         return;
     };
 
-    // Pin icon is after the label
-    let pin_icon = label.next_sibling().and_downcast::<Image>();
+    // By class, not `label.next_sibling()`: other widgets sit between them.
+    let pin_icon = find_child_by_css_class(&content_box, "pin-icon").and_downcast::<Image>();
 
     // Pre-compile highlight regex once per bind (not per label)
     let highlight_re = crate::sidebar::search::compile_highlight_regex(query);
@@ -807,6 +814,8 @@ pub fn bind_list_item(
             existing.set_visible(false);
         }
 
+        append_environment_line(&expander, &item);
+
         // Add drop controller for dropping into groups
     } else {
         // Use custom icon if set, otherwise protocol-based icon
@@ -867,6 +876,7 @@ pub fn bind_list_item(
             (false, false) => format!("{path_prefix} › {name}\n{host}"),
         };
         expander.set_tooltip_text(Some(&tooltip));
+        append_environment_line(&expander, &item);
 
         // Show pin icon for pinned connections, except on the copy inside the
         // Favorites group, where every row is a favorite by definition.
@@ -1059,6 +1069,29 @@ pub fn unbind_list_item(
             item.disconnect(handler_id);
         }
     }
+}
+
+/// Adds the item's environment (own or inherited) as a text line to the row's
+/// tooltip and accessible description, and shows the `PROD` pill for
+/// Production, so it never rests on colour alone.
+fn append_environment_line(widget: &gtk4::TreeExpander, item: &ConnectionItem) {
+    let environment = rustconn_core::models::Environment::from_label(&item.environment());
+    // A recycled row must lose a stale pill, so set it before the early return.
+    if let Some(content) = widget.child().and_downcast::<GtkBox>()
+        && let Some(pill) = find_child_by_css_class(&content, "environment-pill")
+    {
+        pill.set_visible(environment.is_production());
+    }
+    // Same for the accessible description left over from a previous binding.
+    widget.reset_property(gtk4::AccessibleProperty::Description);
+    let Some(line) = crate::environment_ui::description_line(&environment) else {
+        return;
+    };
+    let tooltip = widget
+        .tooltip_text()
+        .map_or_else(|| line.clone(), |text| format!("{text}\n{line}"));
+    widget.set_tooltip_text(Some(&tooltip));
+    widget.update_property(&[gtk4::accessible::Property::Description(&line)]);
 }
 
 #[cfg(test)]

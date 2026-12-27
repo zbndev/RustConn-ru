@@ -590,6 +590,12 @@ pub enum Commands {
         #[arg(long, value_name = "BOOL")]
         offer_as_jump_host: Option<bool>,
 
+        /// Environment label: production (prod), staging (stage), development
+        /// (dev), inherit (take it from the group; clears the label) or any
+        /// custom label up to 24 characters
+        #[arg(long, value_name = "ENV")]
+        environment: Option<String>,
+
         // --- RDP-specific flags ---
         /// How an external RDP window is sized: fit (default), fullscreen,
         /// custom (needs --rdp-resolution), or multimon
@@ -750,6 +756,14 @@ pub enum Commands {
         #[arg(long, conflicts_with = "file")]
         auto: bool,
 
+        /// Also update the saved connections that the import holds
+        ///
+        /// Only those with the same name, host, port, protocol and user, and only
+        /// their protocol settings, description and tags. A server whose address or
+        /// user changed is not updated, only listed. Prints every change.
+        #[arg(long)]
+        update: bool,
+
         /// Show what would be imported without saving
         #[arg(long)]
         dry_run: bool,
@@ -775,6 +789,26 @@ pub enum Commands {
         timeout: u64,
 
         /// Output format (table, json, csv)
+        #[arg(short, long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+
+    /// Find out why a connection does not work
+    #[command(about = "Check a connection step by step and say what to fix")]
+    Diagnose {
+        /// Connection name or UUID
+        name: String,
+
+        /// Limit of one network check, in seconds
+        #[arg(short, long, default_value = "10")]
+        timeout: u64,
+
+        /// Include host names and key file names in the report (never user
+        /// names, paths or secrets)
+        #[arg(short, long)]
+        detailed: bool,
+
+        /// Output format (table, json)
         #[arg(short, long, value_enum)]
         format: Option<OutputFormat>,
     },
@@ -1290,6 +1324,12 @@ pub enum Commands {
         /// List this SSH connection in the GUI's Jump Host pickers [default: true]
         #[arg(long, value_name = "BOOL")]
         offer_as_jump_host: Option<bool>,
+
+        /// Environment label: production (prod), staging (stage), development
+        /// (dev), inherit (take it from the group; clears the label) or any
+        /// custom label up to 24 characters
+        #[arg(long, value_name = "ENV")]
+        environment: Option<String>,
 
         // --- RDP-specific flags ---
         /// How an external RDP window is sized: fit (default), fullscreen,
@@ -2079,6 +2119,12 @@ pub enum GroupCommands {
         /// connections: true, false, or inherit from the parent [default: inherit]
         #[arg(long, value_name = "CHOICE", value_parser = ["true", "false", "inherit"])]
         offer_as_jump_host: Option<String>,
+
+        /// Environment label for the group and everything beneath it that sets
+        /// none: production (prod), staging (stage), development (dev),
+        /// inherit (clears the label) or a custom label up to 24 characters
+        #[arg(long, value_name = "ENV")]
+        environment: Option<String>,
     },
 
     /// Delete a group. Without --cascade its connections become ungrouped and
@@ -2171,6 +2217,12 @@ pub enum GroupCommands {
         /// --offer-as-jump-host false still hides it
         #[arg(long, value_name = "CHOICE", value_parser = ["true", "false", "inherit"])]
         offer_as_jump_host: Option<String>,
+
+        /// Environment label for the group and everything beneath it that sets
+        /// none: production (prod), staging (stage), development (dev),
+        /// inherit (clears the label) or a custom label up to 24 characters
+        #[arg(long, value_name = "ENV")]
+        environment: Option<String>,
 
         /// KeePass database (.kdbx) for the vault passwords of this group and
         /// the connections under it that set none of their own (local-only,

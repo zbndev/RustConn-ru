@@ -40,6 +40,7 @@ pub mod passphrase_strength;
 pub mod plan;
 mod portable_encrypted_file;
 mod proton_pass;
+pub mod remmina_keyring;
 mod resolver;
 pub mod script_resolver;
 pub mod serde_helpers;
@@ -141,7 +142,7 @@ pub use vault_identity::{VaultIdentity, merge_vault_identity, sanitize_domain, s
 // genuinely needs the number.
 pub use edit_plan::{
     GroupKeyMove, KeyMove, VaultKeys, group_entry_path, group_key_moves, keepass_entry_path,
-    key_moves, vault_keys,
+    key_moves, vault_key_owner, vault_keys,
 };
 pub use kdbx_move::{CopyOutcome, EntryStore, KdbxMovePlan, copy_then_delete, kdbx_move_plan};
 pub use passphrase_strength::{PassphraseStrength, assess_passphrase};

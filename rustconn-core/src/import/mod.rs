@@ -57,6 +57,7 @@ mod royalts;
 mod securecrt;
 mod ssh_config;
 mod traits;
+mod update;
 mod validation;
 mod vv;
 
@@ -75,7 +76,9 @@ pub use normalize::{
     ImportNormalizer, NormalizeOptions, is_valid_hostname, looks_like_hostname, parse_host_port,
     sanitize_imported_value,
 };
-pub use preview::{DuplicateAction, ImportPreview, MergeStrategy, PreviewConnection, PreviewGroup};
+pub use preview::{
+    DuplicateAction, ImportPreview, MergeStrategy, PreviewConnection, PreviewGroup, PreviewKind,
+};
 pub use putty::PuttyImporter;
 pub use rdm::RdmImporter;
 pub use rdp_file::{OpenedRdpFile, RdpFileImporter};
@@ -87,4 +90,5 @@ pub use traits::{
     ImportResult, ImportSource, ImportStatistics, ImportWarning, SkippedEntry, SkippedField,
     SkippedFieldReason,
 };
+pub use update::{ConnectionUpdate, FieldChange, NotUpdated};
 pub use vv::VirtViewerImporter;

@@ -64,6 +64,23 @@ fn wanted_desktop_size(
     config: &VncConfig,
     on_connect: bool,
 ) -> Option<(u16, u16)> {
+    let size = (
+        area.width().max(0).unsigned_abs(),
+        area.height().max(0).unsigned_abs(),
+    );
+    wanted_desktop_size_at(area, config, on_connect, size)
+}
+
+/// [`wanted_desktop_size`] for an area of `size` logical pixels, which the area
+/// may not have reached yet: a window leaving fullscreen passes through larger
+/// sizes on its way back.
+#[cfg(feature = "vnc-embedded")]
+fn wanted_desktop_size_at(
+    area: &DrawingArea,
+    config: &VncConfig,
+    on_connect: bool,
+    size: (u32, u32),
+) -> Option<(u16, u16)> {
     use rustconn_core::display_geometry::vnc_desktop_request;
     use rustconn_core::models::VncDesktopSize;
 
@@ -75,13 +92,13 @@ fn wanted_desktop_size(
             on_connect.then(|| vnc_desktop_request(config.width, config.height, 1.0))
         }
         VncDesktopSize::FitWindow => {
-            let (width, height) = (area.width(), area.height());
-            if width <= 0 || height <= 0 {
+            let (width, height) = size;
+            if width == 0 || height == 0 {
                 return None;
             }
             Some(vnc_desktop_request(
-                width.unsigned_abs(),
-                height.unsigned_abs(),
+                width,
+                height,
                 viewer_scale(area, config),
             ))
         }
@@ -520,8 +537,6 @@ impl EmbeddedVncWidget {
 
         // Set up a GLib timeout to poll for VNC events (~60 FPS)
         glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
-            use rustconn_core::vnc_client::VncClientCommand;
-
             // Check if we're still in embedded mode
             if !*is_embedded.borrow() {
                 return glib::ControlFlow::Break;
@@ -626,7 +641,11 @@ impl EmbeddedVncWidget {
                         }
                         *vnc_width_ref.borrow_mut() = width;
                         *vnc_height_ref.borrow_mut() = height;
-                        cairo_buffer.borrow_mut().resize(width, height);
+                        // The last frame stays, scaled, until the server has
+                        // painted the whole new desktop, which it sends in pieces.
+                        cairo_buffer
+                            .borrow_mut()
+                            .resize_keeping_content(width, height);
                         drawing_area.queue_draw();
                     }
                     VncClientEvent::FrameUpdate { rect, data } => {
@@ -709,14 +728,9 @@ impl EmbeddedVncWidget {
                                     let viewer = rustconn_core::protocol::resolve_vnc_viewer(
                                         cfg.vnc_viewer_override.as_deref(),
                                     )?;
-                                    let server = if cfg.port == 5900 {
-                                        format!("{}:0", cfg.host)
-                                    } else if cfg.port > 5900 && cfg.port < 6000 {
-                                        let display = cfg.port - 5900;
-                                        format!("{}:{display}", cfg.host)
-                                    } else {
-                                        format!("{}::{}", cfg.host, cfg.port)
-                                    };
+                                    let server = rustconn_core::protocol::vnc_display_address(
+                                        &cfg.host, cfg.port,
+                                    );
                                     let password_file =
                                         rustconn_core::protocol::VncPasswordFile::for_viewer(
                                             &viewer,
@@ -914,15 +928,7 @@ impl EmbeddedVncWidget {
                     )
                 })?;
 
-        // Build server address based on port.
-        let server = if config.port == 5900 {
-            format!("{}:0", config.host)
-        } else if config.port > 5900 && config.port < 6000 {
-            let display = config.port - 5900;
-            format!("{}:{display}", config.host)
-        } else {
-            format!("{}::{}", config.host, config.port)
-        };
+        let server = rustconn_core::protocol::vnc_display_address(&config.host, config.port);
 
         // Assemble the argument vector first so it can be logged. This used to
         // push straight onto `cmd`, which left no `args` vector to record; a
@@ -1132,7 +1138,6 @@ impl EmbeddedVncWidget {
         }
 
         if let Some(ref sender) = *self.command_sender.borrow() {
-            use rustconn_core::vnc_client::VncClientCommand;
             // Use try_send to avoid blocking GTK main thread
             let _ = sender.try_send(VncClientCommand::SendCtrlAltDel);
         }

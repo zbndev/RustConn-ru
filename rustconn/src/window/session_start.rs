@@ -144,6 +144,14 @@ fn wait_for_secret_prefetch(
     );
 }
 
+/// Whether an activation shows a running session before launching a new one.
+///
+/// A Shift/Ctrl modifier (`force_new`) or the `double_click_opens_new_session`
+/// preference (`always_new`, issue #242) opts out.
+pub(super) fn shows_running_first(force_new: bool, always_new: bool) -> bool {
+    !force_new && !always_new
+}
+
 impl MainWindow {
     /// Opens the selected connection: the sidebar menu's Connect / Show Session.
     ///
@@ -172,8 +180,11 @@ impl MainWindow {
         let id_str = conn_item.id();
         if let Ok(conn_id) = Uuid::parse_str(&id_str) {
             if Self::show_running_session(notebook, session_split_bridges, conn_id) {
+                fullscreen_header::close_sidebar_for_session(sidebar.widget());
                 return;
             }
+            // `start_connection` asks nothing, so it cannot be cancelled.
+            fullscreen_header::close_sidebar_for_session(sidebar.widget());
             Self::start_connection(state, notebook, sidebar, monitoring, conn_id);
         }
     }
@@ -268,27 +279,49 @@ impl MainWindow {
                     let always_new = state.borrow().settings().ui.double_click_opens_new_session;
 
                     // R7.1/7.4/R7 external-only: show what already runs.
-                    if !force_new
-                        && !always_new
+                    if shows_running_first(force_new, always_new)
                         && Self::show_running_session(notebook, session_split_bridges, conn_id)
                     {
+                        // Also when its session runs in the tab already shown.
+                        fullscreen_header::close_sidebar_for_session(sidebar.widget());
                         return;
                     }
 
                     // force_new, zero live sessions, or the R7.6 race: launch new.
-                    sidebar.update_connection_status(&conn_id.to_string(), "connecting");
-                    Self::start_connection_with_credential_resolution(
-                        state.clone(),
-                        notebook.clone(),
-                        split_view.clone(),
-                        sidebar.clone(),
-                        monitoring.clone(),
-                        conn_id,
-                        activity.cloned(),
+                    // The credential flow closes the sidebar once the session
+                    // starts, so a cancelled prompt leaves it open.
+                    Self::launch_connection(
+                        state, sidebar, notebook, split_view, monitoring, conn_id, activity,
                     );
                 }
             }
         }
+    }
+
+    /// Starts a new session the way a sidebar activation does: marks the row
+    /// "connecting", then resolves credentials (vault, cache, password prompt)
+    /// before handing off to the protocol starter. `start_connection` skips
+    /// that resolution and cannot start RDP at all (#606), so every
+    /// user-initiated launch should come through here.
+    pub(super) fn launch_connection(
+        state: &SharedAppState,
+        sidebar: &SharedSidebar,
+        notebook: &SharedNotebook,
+        split_view: &SharedSplitView,
+        monitoring: &types::SharedMonitoring,
+        conn_id: Uuid,
+        activity: Option<&types::SharedActivityCoordinator>,
+    ) {
+        sidebar.update_connection_status(&conn_id.to_string(), "connecting");
+        Self::start_connection_with_credential_resolution(
+            state.clone(),
+            notebook.clone(),
+            split_view.clone(),
+            sidebar.clone(),
+            monitoring.clone(),
+            conn_id,
+            activity.cloned(),
+        );
     }
 
     /// Focuses an existing embedded session for the smart double-click.
@@ -1565,5 +1598,18 @@ mod secret_prefetch_tests {
             plan_prefetch(&running, &names(&["a", "b"])),
             PrefetchPlan::Join(0)
         );
+    }
+}
+
+#[cfg(test)]
+mod open_policy_tests {
+    use super::shows_running_first;
+
+    #[test]
+    fn a_running_session_is_shown_unless_a_new_one_is_asked_for() {
+        assert!(shows_running_first(false, false));
+        assert!(!shows_running_first(true, false));
+        assert!(!shows_running_first(false, true));
+        assert!(!shows_running_first(true, true));
     }
 }

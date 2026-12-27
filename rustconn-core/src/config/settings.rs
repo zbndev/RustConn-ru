@@ -1638,6 +1638,17 @@ pub struct UiSettings {
     /// edge.
     #[serde(default)]
     pub sidebar_drag_resize: bool,
+    /// Show a Quick Connect button in the header bar, after the sidebar
+    /// toggle (issue #606). Off by default; the main menu and the sidebar keep
+    /// their own entries.
+    #[serde(default)]
+    pub show_header_quick_connect: bool,
+    /// Show a Search Connections button in the header bar, next to the
+    /// optional Quick Connect button (issue #606). It opens the command
+    /// palette, which searches saved connections without showing the sidebar.
+    /// Off by default.
+    #[serde(default)]
+    pub show_header_search: bool,
     /// Enable tray icon
     #[serde(default = "default_true")]
     pub enable_tray_icon: bool,
@@ -1715,13 +1726,13 @@ pub struct UiSettings {
     /// macOS default are fixed.
     #[serde(default)]
     pub compact_ui: bool,
-    /// Automatically enable compact interface when the window is small.
+    /// Retired in 0.29.3 and ignored: was "compact automatically on small
+    /// windows".
     ///
-    /// When `true`, the `.compact` chrome engages on its own once the window
-    /// drops below a size threshold (short and/or narrow), and relaxes again
-    /// when the window grows — independent of the manual [`Self::compact_ui`]
-    /// switch (which, when on, always forces compact). Off by default so
-    /// existing behavior is unchanged.
+    /// Compact is an explicit choice ([`Self::compact_ui`]), and a narrow
+    /// window already returns to the full layout, so the automatic switch was
+    /// redundant. Kept for the same load/downgrade reason as
+    /// `color_tabs_by_protocol`.
     #[serde(default)]
     pub compact_auto: bool,
     /// Vertical margin (px) above and below each sidebar connection row.
@@ -1862,7 +1873,8 @@ pub struct UiSettings {
     /// the work in it, and the window's own quit already asks. A config written
     /// before the key existed therefore also gets the question; the setting is
     /// the way to turn it off. Applies to the main window's tab bar. A tab still
-    /// connecting, a disconnected one, a local shell and a close the application
+    /// connecting, a disconnected one, an idle local shell (one running a command
+    /// asks too, issue #616) and a close the application
     /// makes itself (Disconnect, a finished script) never ask.
     #[serde(default = "default_true")]
     pub confirm_close_connected_tab: bool,
@@ -1882,7 +1894,7 @@ pub struct UiSettings {
     pub remote_desktop_auto_capture_shortcuts: bool,
     /// Default `false`. When `true` at startup the global passthrough mode
     /// (`win.toggle-passthrough`) is re-engaged, disabling all accelerators
-    /// except quit, fullscreen, and the toggle itself. Stored on window close
+    /// except `keybindings.passthrough_exceptions`. Stored on window close
     /// so the mode survives a restart (issue #274 follow-up).
     #[serde(default)]
     pub keyboard_passthrough: bool,
@@ -1966,6 +1978,8 @@ impl Default for UiSettings {
             window_maximized: false,
             sidebar_width: None,
             sidebar_drag_resize: false,
+            show_header_quick_connect: false,
+            show_header_search: false,
             enable_tray_icon: true,
             minimize_to_tray: false,
             expanded_groups: std::collections::HashSet::new(),
@@ -2950,6 +2964,18 @@ mod tests {
         assert!(!rendered.contains("snap_embedded_browser_allowed"));
         assert!(!rendered.contains("snap_browser_notice_shown"));
     }
+    /// A dev build of 0.29.3 wrote `sidebar_fit_content`; the key is gone and
+    /// is dropped on the next save. The retired `compact_auto` still loads and
+    /// round-trips, so a downgrade finds the value it wrote.
+    #[test]
+    fn retired_sidebar_fit_and_compact_auto_keys_load() {
+        let ui: UiSettings = toml::from_str("sidebar_fit_content = true\ncompact_auto = true\n")
+            .expect("a config with the retired keys must still parse");
+        assert!(ui.compact_auto);
+        let rendered = toml::to_string(&ui).expect("serialize");
+        assert!(!rendered.contains("sidebar_fit_content"));
+        assert!(rendered.contains("compact_auto = true"));
+    }
 
     /// Right-click paste is opt-in: a fresh install must default to `false`, so
     /// the long-standing native context menu stays the default behaviour
@@ -3458,6 +3484,94 @@ mod tests {
         assert_eq!(
             loaded.session_toolbar_handle_position,
             SessionToolbarHandlePosition::TopCentre
+        );
+    }
+}
+
+/// The platform default backend, and where a backend profile falls back to,
+/// asserted per platform: the system Keychain on macOS, libsecret elsewhere.
+#[cfg(test)]
+mod platform_default_backend_tests {
+    use super::{AppSettings, SecretBackendProfile, SecretBackendType, SecretSettings};
+    use crate::secret::plan::select_backend_for_load;
+    use std::path::Path;
+
+    const PLATFORM_DEFAULT: SecretBackendType = if cfg!(target_os = "macos") {
+        SecretBackendType::MacOsKeychain
+    } else {
+        SecretBackendType::LibSecret
+    };
+
+    /// A fresh install, a settings file without `[secrets]`, and a
+    /// `[secrets]` table without `preferred_backend` all get the platform's
+    /// keyring.
+    #[test]
+    fn a_missing_backend_is_the_platform_keyring() {
+        assert_eq!(
+            SecretSettings::default().preferred_backend,
+            PLATFORM_DEFAULT
+        );
+        let no_table: AppSettings = toml::from_str("").expect("an empty settings file");
+        assert_eq!(no_table.secrets.preferred_backend, PLATFORM_DEFAULT);
+        let no_field: AppSettings = toml::from_str("[secrets]\nkdbx_enabled = false\n")
+            .expect("a [secrets] table without preferred_backend");
+        assert_eq!(no_field.secrets.preferred_backend, PLATFORM_DEFAULT);
+    }
+
+    /// A stored choice is kept on every platform: a configuration copied
+    /// from Linux still says libsecret on macOS (the Keychain serves it),
+    /// and is not rewritten on load.
+    #[test]
+    fn a_stored_backend_is_kept() {
+        for (stored, expected) in [
+            ("lib_secret", SecretBackendType::LibSecret),
+            ("mac_os_keychain", SecretBackendType::MacOsKeychain),
+        ] {
+            let parsed: AppSettings =
+                toml::from_str(&format!("[secrets]\npreferred_backend = \"{stored}\"\n"))
+                    .expect("a stored backend");
+            assert_eq!(parsed.secrets.preferred_backend, expected, "{stored}");
+        }
+        let rendered = toml::to_string(&SecretSettings {
+            preferred_backend: SecretBackendType::MacOsKeychain,
+            ..SecretSettings::default()
+        })
+        .expect("serialize");
+        assert!(
+            rendered.contains("preferred_backend = \"mac_os_keychain\""),
+            "{rendered}"
+        );
+    }
+
+    /// A profile that names no usable profile (removed, or made on another
+    /// computer) reads with the default backend, which is the Keychain on a
+    /// fresh macOS install; a KeePass profile with no database falls back
+    /// to the keyring too.
+    #[test]
+    fn profiles_fall_back_to_the_platform_keyring() {
+        let mut secrets = SecretSettings::default();
+        let keepass = SecretBackendProfile::new(
+            "KeePass".into(),
+            SecretBackendType::KeePassXc,
+            Path::new("/data"),
+        );
+        let keepass_id = keepass.id;
+        secrets.backend_profiles.push(keepass);
+        let unknown = Some(uuid::Uuid::new_v4());
+        assert_eq!(
+            select_backend_for_load(secrets.for_profile(unknown)),
+            PLATFORM_DEFAULT
+        );
+        assert_eq!(
+            select_backend_for_load(secrets.for_profile(None)),
+            PLATFORM_DEFAULT
+        );
+        let profile = secrets.for_profile(Some(keepass_id));
+        assert_eq!(profile.preferred_backend, SecretBackendType::KeePassXc);
+        assert!(profile.kdbx_path.is_none() && profile.enable_fallback);
+        assert_eq!(
+            select_backend_for_load(profile),
+            SecretBackendType::LibSecret
         );
     }
 }

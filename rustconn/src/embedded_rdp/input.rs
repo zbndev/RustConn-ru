@@ -3,7 +3,7 @@
 //! Contains keyboard, mouse, and scroll event handlers with coordinate
 //! transformation between widget space and RDP framebuffer space.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[cfg(feature = "rdp-embedded")]
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -105,6 +105,65 @@ fn release_all_keys(
     }
 }
 
+/// Mouse buttons forwarded to the server, with what is needed to release them.
+///
+/// GTK ends a press with `cancel` or `unpaired-release` instead of `released`
+/// in some cases (a side button held while the pointer moves, issue #607). A
+/// forwarded press with no release leaves the button down on the server and
+/// clicks stop working until a reconnect.
+#[cfg(feature = "rdp-embedded")]
+#[derive(Clone)]
+struct ReleaseCtx {
+    /// One bit per GTK button number whose press was forwarded.
+    held: Rc<Cell<u16>>,
+    /// RDP position of the latest forwarded press.
+    last_pos: Rc<Cell<(u16, u16)>>,
+    /// RDP button mask kept for pointer-move events.
+    button_state: Rc<RefCell<u8>>,
+    is_ironrdp: Rc<RefCell<bool>>,
+    freerdp_thread: Rc<RefCell<Option<super::FreeRdpThread>>>,
+    ironrdp_tx: Rc<RefCell<Option<tokio::sync::mpsc::UnboundedSender<RdpClientCommand>>>>,
+}
+/// GTK buttons to release: those set in the `held` bit mask, narrowed to
+/// `only` when it is `Some`. Pure, so the selection can be unit tested.
+#[cfg(feature = "rdp-embedded")]
+fn buttons_to_release(held: u16, only: Option<u32>) -> Vec<u32> {
+    super::ui::FORWARDED_BUTTONS
+        .into_iter()
+        .filter(|&button| held & (1u16 << button) != 0 && only.is_none_or(|b| b == button))
+        .collect()
+}
+
+#[cfg(feature = "rdp-embedded")]
+impl ReleaseCtx {
+    /// Releases the held button `only`, or every held button for `None`.
+    fn release(&self, only: Option<u32>) {
+        let (x, y) = self.last_pos.get();
+        for button in buttons_to_release(self.held.get(), only) {
+            let bit = 1u16 << button;
+            self.held.set(self.held.get() & !bit);
+            let mask = super::ui::gtk_button_to_rdp_mask(button);
+            let buttons = *self.button_state.borrow() & !mask;
+            *self.button_state.borrow_mut() = buttons;
+            if *self.is_ironrdp.borrow() {
+                if let Some(ref tx) = *self.ironrdp_tx.borrow() {
+                    let _ = tx.send(RdpClientCommand::MouseButtonRelease {
+                        x,
+                        y,
+                        button: super::ui::gtk_button_to_rdp_button(button),
+                    });
+                }
+            } else if let Some(ref thread) = *self.freerdp_thread.borrow() {
+                let _ = thread.send_command(RdpCommand::MouseEvent {
+                    x: i32::from(x),
+                    y: i32::from(y),
+                    button,
+                    pressed: false,
+                });
+            }
+        }
+    }
+}
 impl super::EmbeddedRdpWidget {
     /// Sets up keyboard and mouse input handlers with coordinate transformation
     #[cfg(feature = "rdp-embedded")]
@@ -199,6 +258,13 @@ impl super::EmbeddedRdpWidget {
 
         // Track current button state for motion events
         let button_state = Rc::new(RefCell::new(0u8));
+        // GTK buttons whose press was forwarded and whose release was not yet,
+        // one bit per button number, and where the last one was pressed. GTK can
+        // end a press with `cancel` or `unpaired-release` instead of `released`
+        // (issue #607), and a forwarded press with no release leaves the button
+        // down on the server.
+        let held_gtk = Rc::new(Cell::new(0u16));
+        let last_pos = Rc::new(Cell::new((0u16, 0u16)));
 
         // Mouse motion handler with coordinate transformation
         let motion_controller = EventControllerMotion::new();
@@ -215,6 +281,7 @@ impl super::EmbeddedRdpWidget {
         let viewport_motion = self.viewport.clone();
         let area_motion = self.drawing_area.clone();
         let config_motion = self.config.clone();
+        let last_pos_motion = last_pos.clone();
 
         let view_only = self.view_only.clone();
 
@@ -237,6 +304,13 @@ impl super::EmbeddedRdpWidget {
                     (widget_w, widget_h),
                     (rdp_w, rdp_h),
                 );
+                // Keep the pointer position current so a GTK cancel or an
+                // unpaired release frees held buttons where the pointer is, not
+                // where the press began.
+                last_pos_motion.set((
+                    crate::utils::coord_to_u16(rdp_x),
+                    crate::utils::coord_to_u16(rdp_y),
+                ));
                 let buttons = *button_state_motion.borrow();
 
                 if using_ironrdp {
@@ -269,6 +343,8 @@ impl super::EmbeddedRdpWidget {
         let freerdp_thread = self.freerdp_thread.clone();
         let ironrdp_tx = self.ironrdp_command_tx.clone();
         let button_state_press = button_state.clone();
+        let held_press = held_gtk.clone();
+        let last_pos_press = last_pos.clone();
         let width_press = self.width.clone();
         let height_press = self.height.clone();
         let rdp_width_press = self.rdp_width.clone();
@@ -295,6 +371,10 @@ impl super::EmbeddedRdpWidget {
 
             if super::types::input_allowed(embedded, current_state, view_only.get()) {
                 let button = gesture.current_button();
+                if !super::ui::is_forwarded_button(button) {
+                    return;
+                }
+                held_press.set(held_press.get() | (1 << button));
 
                 let widget_w = f64::from(*width_press.borrow());
                 let widget_h = f64::from(*height_press.borrow());
@@ -311,6 +391,10 @@ impl super::EmbeddedRdpWidget {
                 );
 
                 // Convert GTK button to RDP button mask
+                last_pos_press.set((
+                    crate::utils::coord_to_u16(rdp_x),
+                    crate::utils::coord_to_u16(rdp_y),
+                ));
                 let button_bit = crate::embedded_rdp::ui::gtk_button_to_rdp_mask(button);
                 let buttons = *button_state_press.borrow() | button_bit;
                 *button_state_press.borrow_mut() = buttons;
@@ -341,6 +425,7 @@ impl super::EmbeddedRdpWidget {
         let freerdp_thread = self.freerdp_thread.clone();
         let ironrdp_tx = self.ironrdp_command_tx.clone();
         let button_state_release = button_state.clone();
+        let held_release = held_gtk.clone();
         let width_release = self.width.clone();
         let height_release = self.height.clone();
         let rdp_width_release = self.rdp_width.clone();
@@ -361,6 +446,10 @@ impl super::EmbeddedRdpWidget {
 
             if super::types::input_allowed(embedded, current_state, view_only.get()) {
                 let button = gesture.current_button();
+                if !super::ui::is_forwarded_button(button) {
+                    return;
+                }
+                held_release.set(held_release.get() & !(1 << button));
 
                 let widget_w = f64::from(*width_release.borrow());
                 let widget_h = f64::from(*height_release.borrow());
@@ -400,6 +489,24 @@ impl super::EmbeddedRdpWidget {
             }
         });
 
+        // GTK ends a press with `cancel` or `unpaired-release` when the pointer
+        // moves while a side button is held or another controller claims the
+        // sequence; `released` is not sent then. Release what was forwarded.
+        {
+            let ctx = ReleaseCtx {
+                held: held_gtk.clone(),
+                last_pos: last_pos.clone(),
+                button_state: button_state.clone(),
+                is_ironrdp: self.is_ironrdp.clone(),
+                freerdp_thread: self.freerdp_thread.clone(),
+                ironrdp_tx: self.ironrdp_command_tx.clone(),
+            };
+            let on_cancel = ctx.clone();
+            click_controller.connect_cancel(move |_, _| on_cancel.release(None));
+            click_controller.connect_unpaired_release(move |_, _, _, button, _| {
+                ctx.release(Some(button));
+            });
+        }
         self.drawing_area.add_controller(click_controller);
 
         // A touch that did not pan at Actual Size is a tap: click where it landed.
@@ -532,6 +639,14 @@ impl super::EmbeddedRdpWidget {
             let held_is_ironrdp = self.is_ironrdp.clone();
             let held_freerdp = self.freerdp_thread.clone();
             let held_ironrdp_tx = self.ironrdp_command_tx.clone();
+            let held_buttons = ReleaseCtx {
+                held: held_gtk.clone(),
+                last_pos: last_pos.clone(),
+                button_state: button_state.clone(),
+                is_ironrdp: self.is_ironrdp.clone(),
+                freerdp_thread: self.freerdp_thread.clone(),
+                ironrdp_tx: self.ironrdp_command_tx.clone(),
+            };
             *self.release_held_input.borrow_mut() = Some(Box::new(move || {
                 release_all_keys(
                     &held_pressed_keys,
@@ -539,6 +654,7 @@ impl super::EmbeddedRdpWidget {
                     &held_freerdp,
                     &held_ironrdp_tx,
                 );
+                held_buttons.release(None);
                 if *held_button_state.borrow() != 0 {
                     *held_button_state.borrow_mut() = 0;
                     if *held_is_ironrdp.borrow() {
@@ -560,5 +676,39 @@ impl super::EmbeddedRdpWidget {
                 }
             }));
         }
+    }
+}
+
+#[cfg(all(test, feature = "rdp-embedded"))]
+mod tests {
+    use super::buttons_to_release;
+
+    #[test]
+    fn releases_only_the_requested_held_button() {
+        let held = (1u16 << 1) | (1 << 8);
+        assert_eq!(buttons_to_release(held, Some(8)), vec![8]);
+    }
+
+    #[test]
+    fn releases_every_held_button_for_none_in_forwarded_order() {
+        let held = (1u16 << 9) | (1 << 1) | (1 << 3);
+        assert_eq!(buttons_to_release(held, None), vec![1, 3, 9]);
+    }
+
+    #[test]
+    fn releases_nothing_when_nothing_is_held() {
+        assert!(buttons_to_release(0, None).is_empty());
+        assert!(buttons_to_release(0, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn ignores_a_requested_button_that_is_not_held() {
+        let held = 1u16 << 1;
+        assert!(buttons_to_release(held, Some(8)).is_empty());
+    }
+
+    #[test]
+    fn ignores_held_bits_of_buttons_that_are_not_forwarded() {
+        assert!(buttons_to_release(1u16 << 4, None).is_empty());
     }
 }

@@ -292,6 +292,15 @@ fn build_popover(menu_button: &MenuButton, field: &gtk4::Editable) -> Popover {
     let search = SearchEntry::builder()
         .placeholder_text(i18n("Search"))
         .build();
+    // The entry consumes Escape, so the popover would stay open.
+    {
+        let popover = popover.downgrade();
+        search.connect_stop_search(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        });
+    }
 
     let pick: std::rc::Rc<dyn Fn(&str)> = {
         let field = field.downgrade();
@@ -443,7 +452,7 @@ fn grid(
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .min_content_height(240)
         .max_content_height(240)
-        .min_content_width(360)
+        .min_content_width(300)
         .child(&flow)
         .build();
     (scrolled, model)
@@ -546,7 +555,7 @@ fn fontawesome_grid(
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .min_content_height(240)
         .max_content_height(240)
-        .min_content_width(360)
+        .min_content_width(300)
         .child(&view)
         .build();
     (scrolled, model)

@@ -16,7 +16,10 @@ use super::spa_vault;
 use crate::config::ConfigManager;
 use crate::config::merge::{SharedBase, merge_three_way, same_entries, shared_base, try_lock_base};
 use crate::error::{ConfigError, ConfigResult};
-use crate::models::{Connection, ConnectionGroup, ProtocolConfig, WindowMode};
+use crate::models::{
+    Connection, ConnectionGroup, Environment, ProtocolConfig, WindowMode,
+    effective_environment_with,
+};
 use crate::monitoring::MonitoringOverride;
 use crate::sync::SyncMode;
 
@@ -417,6 +420,11 @@ impl ConnectionManager {
         self.connections.insert(id, connection);
         self.is_sorted = false;
         self.persist_connections()?;
+        // The entry is back, by a sync or an import. Its old copy could otherwise
+        // be restored over it.
+        if self.trash_connections.remove(&id).is_some() {
+            self.persist_trash()?;
+        }
         self.notify_sync_export(self.connections.get(&id).and_then(|c| c.group_id));
 
         Ok(id)
@@ -431,6 +439,24 @@ impl ConnectionManager {
     /// Returns an error if the connection doesn't exist, validation fails,
     /// or persistence fails.
     pub fn update_connection(&mut self, id: Uuid, mut updated: Connection) -> ConfigResult<()> {
+        updated.touch();
+        self.update_connection_from_sync(id, updated)
+    }
+
+    /// [`Self::update_connection`] for a version that Simple Sync brought: it keeps
+    /// the `updated_at` of the device that made the change.
+    ///
+    /// That time decides which version wins. Stamped with the time of the import,
+    /// an old version would replace a later change made on the other device.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::update_connection`].
+    pub fn update_connection_from_sync(
+        &mut self,
+        id: Uuid,
+        mut updated: Connection,
+    ) -> ConfigResult<()> {
         let existing = self
             .connections
             .get(&id)
@@ -474,7 +500,8 @@ impl ConnectionManager {
 
         // group_id is always taken from the updated connection — callers must set it explicitly
         // (None means "root/ungrouped", not "unchanged")
-        let group_changed = existing.group_id != updated.group_id;
+        let old_group = existing.group_id;
+        let group_changed = old_group != updated.group_id;
         if group_changed {
             // Moving to a new group — append to end so it doesn't collide with
             // existing sort_order values in the target group
@@ -484,8 +511,6 @@ impl ConnectionManager {
             updated.sort_order = existing.sort_order;
         }
 
-        updated.touch();
-
         ConfigManager::validate_connection(&updated)?;
 
         // Intern strings for memory efficiency
@@ -494,6 +519,9 @@ impl ConnectionManager {
         self.is_sorted = false;
         self.persist_connections()?;
         self.notify_sync_export(self.connections.get(&id).and_then(|c| c.group_id));
+        if group_changed {
+            self.notify_sync_export(old_group);
+        }
 
         Ok(())
     }
@@ -724,10 +752,14 @@ impl ConnectionManager {
             {
                 conn.group_id = None;
             }
+            // Newer than the deletion, or Simple Sync would delete it again.
+            conn.touch();
+            let group_id = conn.group_id;
             self.connections.insert(id, conn);
             self.is_sorted = false;
             self.persist_connections()?;
             self.persist_trash()?;
+            self.notify_sync_export(group_id);
             Ok(())
         } else {
             Err(ConfigError::Validation {
@@ -901,6 +933,11 @@ impl ConnectionManager {
         self.groups.insert(id, group);
         self.is_sorted = false;
         self.persist_groups()?;
+        // As in `insert_connection`.
+        if self.trash_groups.remove(&id).is_some() {
+            self.persist_trash()?;
+        }
+        self.notify_sync_export(Some(id));
 
         Ok(id)
     }
@@ -955,14 +992,49 @@ impl ConnectionManager {
             updated.sync_origin_id = existing.sync_origin_id;
         }
 
+        let old_parent = existing.parent_id;
+        let parent_changed = old_parent != updated.parent_id;
+
         ConfigManager::validate_group(&updated)?;
 
         self.groups.insert(id, updated);
         self.is_sorted = false;
         self.persist_groups()?;
         self.notify_sync_export(Some(id));
+        if parent_changed {
+            self.notify_sync_export(old_parent);
+        }
 
         Ok(())
+    }
+
+    /// Records that the Cloud Sync group `id` was exported or imported at `at`,
+    /// with the file it uses when it has none yet.
+    ///
+    /// Not [`Self::update_group`]: that one asks for an export of a Master group,
+    /// so recording an export would ask for the next one, without end.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group doesn't exist or persistence fails.
+    pub fn record_group_sync(
+        &mut self,
+        id: Uuid,
+        at: chrono::DateTime<Utc>,
+        sync_file: Option<String>,
+    ) -> ConfigResult<()> {
+        let group = self
+            .groups
+            .get_mut(&id)
+            .ok_or_else(|| ConfigError::Validation {
+                field: "id".to_string(),
+                reason: format!("Group with ID {id} not found"),
+            })?;
+        group.last_synced_at = Some(at);
+        if group.sync_file.is_none() {
+            group.sync_file = sync_file;
+        }
+        self.persist_groups()
     }
 
     /// Deletes a group by ID
@@ -982,6 +1054,13 @@ impl ConnectionManager {
     ///
     /// Returns an error if the group doesn't exist or persistence fails.
     pub fn delete_group(&mut self, id: Uuid) -> ConfigResult<()> {
+        // The environment the group gives its members, read while it and its
+        // parents are still in the map. Members and child groups that only
+        // inherited it keep it as their own value, so removing the group does
+        // not silently drop a Production guardrail.
+        let inherited = effective_environment_with(&Environment::Inherit, Some(id), |gid| {
+            self.groups.get(&gid)
+        });
         let group = self
             .groups
             .remove(&id)
@@ -996,6 +1075,9 @@ impl ConnectionManager {
         for conn in self.connections.values_mut() {
             if conn.group_id == Some(id) {
                 conn.group_id = None;
+                if conn.environment.is_inherit() {
+                    conn.environment = inherited.clone();
+                }
                 conn.touch();
             }
         }
@@ -1004,6 +1086,10 @@ impl ConnectionManager {
         for child_group in self.groups.values_mut() {
             if child_group.parent_id == Some(id) {
                 child_group.parent_id = parent_id;
+                // Its new parent chain no longer includes the deleted group.
+                if child_group.environment.is_inherit() && !group.environment.is_inherit() {
+                    child_group.environment = group.environment.clone();
+                }
             }
         }
 
@@ -1012,6 +1098,7 @@ impl ConnectionManager {
         self.persist_groups()?;
         self.persist_connections()?;
         self.persist_trash()?;
+        self.notify_sync_export(parent_id);
 
         Ok(())
     }
@@ -1024,13 +1111,14 @@ impl ConnectionManager {
     ///
     /// Returns an error if the group doesn't exist or persistence fails.
     pub fn delete_group_cascade(&mut self, id: Uuid) -> ConfigResult<()> {
-        // Verify group exists
-        if !self.groups.contains_key(&id) {
-            return Err(ConfigError::Validation {
+        let parent_id = self
+            .groups
+            .get(&id)
+            .ok_or_else(|| ConfigError::Validation {
                 field: "id".to_string(),
                 reason: format!("Group with ID {id} not found"),
-            });
-        }
+            })?
+            .parent_id;
 
         // Collect all groups to delete (this group and all descendants)
         let groups_to_delete = self.collect_descendant_groups(id);
@@ -1064,6 +1152,7 @@ impl ConnectionManager {
         self.persist_groups()?;
         self.persist_connections()?;
         self.persist_trash()?;
+        self.notify_sync_export(parent_id);
 
         Ok(())
     }
@@ -1085,10 +1174,13 @@ impl ConnectionManager {
                 group.parent_id = None;
             }
 
+            // Newer than the deletion, or Simple Sync would delete it again.
+            group.touch();
             self.groups.insert(id, group);
             self.is_sorted = false;
             self.persist_groups()?;
             self.persist_trash()?;
+            self.notify_sync_export(Some(id));
             Ok(())
         } else {
             Err(ConfigError::Validation {
@@ -1257,8 +1349,9 @@ impl ConnectionManager {
         }
 
         // Perform the move
+        let mut old_parent = None;
         if let Some(group) = self.groups.get_mut(&group_id) {
-            group.parent_id = new_parent_id;
+            old_parent = std::mem::replace(&mut group.parent_id, new_parent_id);
             // Reparenting is synced content — bump the merge clock.
             group.touch();
         }
@@ -1268,6 +1361,8 @@ impl ConnectionManager {
         self.mark_unsorted();
 
         self.persist_groups()?;
+        self.notify_sync_export(Some(group_id));
+        self.notify_sync_export(old_parent);
         Ok(())
     }
 
@@ -1313,7 +1408,7 @@ impl ConnectionManager {
                     reason: format!("Connection with ID {connection_id} not found"),
                 })?;
 
-        conn.group_id = group_id;
+        let old_group = std::mem::replace(&mut conn.group_id, group_id);
         conn.sort_order = new_sort_order;
         conn.touch();
 
@@ -1322,6 +1417,8 @@ impl ConnectionManager {
         self.mark_unsorted();
 
         self.persist_connections()?;
+        self.notify_sync_export(group_id);
+        self.notify_sync_export(old_group);
         Ok(())
     }
 
@@ -2710,6 +2807,91 @@ mod tests {
         assert_eq!(manager.connection_count(), 1);
     }
 
+    /// Every change inside a Master tree asks for an export of it, a removal or a
+    /// move out of it included, and recording that export asks for no other.
+    #[tokio::test]
+    async fn changes_in_a_master_tree_ask_for_an_export() {
+        let (mut manager, _temp) = create_test_manager();
+        let mut root = ConnectionGroup::new("Team".to_string());
+        root.sync_mode = SyncMode::Master;
+        let root = manager.create_group_from(root).unwrap();
+        let sub = manager
+            .create_group_with_parent("Web".to_string(), root)
+            .unwrap();
+        let other = manager.create_group("Local".to_string()).unwrap();
+        let conn = manager
+            .create_connection_from(Connection::new_ssh("srv".into(), "host".into(), 22))
+            .unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        manager.set_export_sender(tx);
+        let mut asked = || {
+            let mut any = false;
+            while let Ok(id) = rx.try_recv() {
+                assert_eq!(id, root);
+                any = true;
+            }
+            any
+        };
+
+        manager.move_connection_to_group(conn, Some(sub)).unwrap();
+        assert!(asked(), "moved in");
+        manager.move_connection_to_group(conn, None).unwrap();
+        assert!(asked(), "moved out");
+        let mut edited = manager.get_connection(conn).unwrap().clone();
+        edited.group_id = Some(sub);
+        manager.update_connection(conn, edited.clone()).unwrap();
+        assert!(asked(), "edited into the group");
+        edited.group_id = Some(other);
+        manager.update_connection(conn, edited).unwrap();
+        assert!(asked(), "edited out of the group");
+
+        manager.move_group(sub, Some(other)).unwrap();
+        assert!(asked(), "subgroup moved out");
+        manager.move_group(sub, Some(root)).unwrap();
+        assert!(asked(), "subgroup moved in");
+        manager.delete_group(sub).unwrap();
+        assert!(asked(), "subgroup deleted");
+        manager.restore_group(sub).unwrap();
+        assert!(asked(), "subgroup restored");
+        manager.delete_group_cascade(sub).unwrap();
+        assert!(asked(), "subgroup deleted with its connections");
+
+        manager
+            .record_group_sync(root, Utc::now(), Some("team.rcn".to_string()))
+            .unwrap();
+        assert!(!asked(), "recording an export asked for another one");
+        let group = manager.get_group(root).unwrap();
+        assert!(group.last_synced_at.is_some());
+        assert_eq!(group.sync_file.as_deref(), Some("team.rcn"));
+    }
+
+    #[tokio::test]
+    async fn a_synced_version_keeps_its_time_and_a_restored_entry_gets_a_new_one() {
+        let (mut manager, _temp) = create_test_manager();
+        let id = manager
+            .create_connection_from(Connection::new_ssh("srv".into(), "host".into(), 22))
+            .unwrap();
+        let mut remote = manager.get_connection(id).unwrap().clone();
+        remote.host = "other".into();
+        remote.updated_at = Utc::now() - chrono::Duration::hours(1);
+        manager
+            .update_connection_from_sync(id, remote.clone())
+            .unwrap();
+        let stored = manager.get_connection(id).unwrap();
+        assert_eq!(stored.host, "other");
+        assert_eq!(stored.updated_at, remote.updated_at);
+
+        let group = manager.create_group("g".to_string()).unwrap();
+        manager.delete_connection(id).unwrap();
+        manager.delete_group(group).unwrap();
+        let deleted_at = Utc::now();
+        manager.restore_connection(id).unwrap();
+        manager.restore_group(group).unwrap();
+        assert!(manager.get_connection(id).unwrap().updated_at >= deleted_at);
+        assert!(manager.get_group(group).unwrap().updated_at >= deleted_at);
+    }
+
     #[tokio::test]
     async fn test_create_connection() {
         let (mut manager, _temp) = create_test_manager();
@@ -2791,6 +2973,43 @@ mod tests {
         assert!(reloaded.list_groups().iter().all(|g| g.id != group));
         assert!(reloaded.get_trash_connection(conn).is_some());
         assert!(reloaded.get_trash_group(group).is_some());
+    }
+
+    /// Another device restores an entry this one has in the trash, and Simple Sync
+    /// creates it here again. Left in the trash, the old copy could be restored
+    /// over the current one and, dated now, win on every other device.
+    #[tokio::test]
+    async fn an_entry_that_comes_back_leaves_the_trash() {
+        let temp = TempDir::new().unwrap();
+        let cfg = || ConfigManager::with_config_dir(temp.path().to_path_buf());
+        let mut manager = ConnectionManager::new(cfg()).unwrap();
+        let conn = Connection::new_ssh("old".into(), "old.example.com".into(), 22);
+        let conn_id = manager.create_connection_from(conn.clone()).unwrap();
+        let group = ConnectionGroup::new("old".into());
+        let group_id = manager.create_group_from(group.clone()).unwrap();
+        manager.delete_connection(conn_id).unwrap();
+        manager.delete_group(group_id).unwrap();
+        manager.flush_persistence().await.unwrap();
+
+        let name = "current".to_string();
+        manager
+            .create_connection_from(Connection {
+                name: name.clone(),
+                ..conn
+            })
+            .unwrap();
+        manager
+            .create_group_from(ConnectionGroup { name, ..group })
+            .unwrap();
+        manager.flush_persistence().await.unwrap();
+
+        let mut reloaded = ConnectionManager::new(cfg()).unwrap();
+        for manager in [&mut manager, &mut reloaded] {
+            assert!(manager.restore_connection(conn_id).is_err());
+            assert!(manager.restore_group(group_id).is_err());
+            assert_eq!(manager.get_connection(conn_id).unwrap().name, "current");
+            assert_eq!(manager.get_group(group_id).unwrap().name, "current");
+        }
     }
 
     #[tokio::test]
@@ -3112,6 +3331,71 @@ mod tests {
 
         manager.delete_group(group_id).unwrap();
         assert!(manager.get_connection(conn_id).unwrap().group_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_group_keeps_the_effective_environment_on_members() {
+        use crate::models::effective_environment;
+
+        let (mut manager, _temp) = create_test_manager();
+        let top = manager.create_group("Top".to_string()).unwrap();
+        let mid = manager
+            .create_group_with_parent("Mid".to_string(), top)
+            .unwrap();
+        let sub = manager
+            .create_group_with_parent("Sub".to_string(), mid)
+            .unwrap();
+        let mut top_group = manager.get_group(top).unwrap().clone();
+        top_group.environment = Environment::Production;
+        manager.update_group(top, top_group).unwrap();
+        let in_mid = manager
+            .create_connection(
+                "a".into(),
+                "h".into(),
+                22,
+                ProtocolConfig::Ssh(SshConfig::default()),
+            )
+            .unwrap();
+        manager.move_connection_to_group(in_mid, Some(mid)).unwrap();
+
+        // Deleting the middle group: the connection is ungrouped, the child
+        // group moves under `top`; both keep Production.
+        manager.delete_group(mid).unwrap();
+        let groups = manager.list_groups_owned();
+        let conn = manager.get_connection(in_mid).unwrap();
+        assert_eq!(
+            effective_environment(conn, &groups),
+            Environment::Production
+        );
+        assert_eq!(
+            crate::models::effective_group_environment(sub, &groups),
+            Environment::Production
+        );
+
+        // Deleting the Production group itself: the child group keeps it.
+        manager.delete_group(top).unwrap();
+        let groups = manager.list_groups_owned();
+        assert_eq!(
+            crate::models::effective_group_environment(sub, &groups),
+            Environment::Production
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_group_without_environment_changes_nothing() {
+        let (mut manager, _temp) = create_test_manager();
+        let g = manager.create_group("Plain".to_string()).unwrap();
+        let c = manager
+            .create_connection(
+                "a".into(),
+                "h".into(),
+                22,
+                ProtocolConfig::Ssh(SshConfig::default()),
+            )
+            .unwrap();
+        manager.move_connection_to_group(c, Some(g)).unwrap();
+        manager.delete_group(g).unwrap();
+        assert!(manager.get_connection(c).unwrap().environment.is_inherit());
     }
 
     #[tokio::test]

@@ -3,10 +3,11 @@
 //! Extracted from `state.rs` as part of ARCH-5 decomposition.
 
 use rustconn_core::import::ImportResult;
-use rustconn_core::models::{Connection, ConnectionGroup};
+use rustconn_core::models::{Connection, ConnectionGroup, ProtocolConfig};
 use rustconn_core::sync::{
     FullMergeResult, FullSyncExport, LocalState, SyncEntityType, SyncManager, SyncReport, Tombstone,
 };
+use rustconn_core::variables::Variable;
 use uuid::Uuid;
 
 use super::AppState;
@@ -20,6 +21,10 @@ pub struct SimpleSyncReport {
     pub updated: usize,
     /// Entities deleted via remote tombstones.
     pub deleted: usize,
+    /// Remote changes that could not be applied locally (a create, update or
+    /// delete that errored). They stay out of the other counters and are
+    /// retried by the next sync.
+    pub failed: usize,
 }
 
 impl SimpleSyncReport {
@@ -27,6 +32,12 @@ impl SimpleSyncReport {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.created == 0 && self.updated == 0 && self.deleted == 0
+    }
+
+    /// Returns `true` if some remote change could not be applied locally.
+    #[must_use]
+    pub const fn has_failures(&self) -> bool {
+        self.failed > 0
     }
 }
 
@@ -100,14 +111,13 @@ impl AppState {
                     .map_err(|e| format!("{e}"))?;
 
                 // Update group sync_file (if not set) and last_synced_at
-                let mut updated = group;
-                if updated.sync_file.is_none() {
-                    updated.sync_file = Some(
-                        rustconn_core::sync::group_export::group_name_to_filename(&updated.name),
-                    );
-                }
-                updated.last_synced_at = Some(chrono::Utc::now());
-                if let Err(e) = self.connection_manager.update_group(group_id, updated) {
+                let sync_file =
+                    rustconn_core::sync::group_export::group_name_to_filename(&group.name);
+                if let Err(e) = self.connection_manager.record_group_sync(
+                    group_id,
+                    chrono::Utc::now(),
+                    Some(sync_file),
+                ) {
                     tracing::warn!(?e, "Failed to update group after export");
                 }
 
@@ -142,16 +152,9 @@ impl AppState {
                 self.apply_group_merge_result(group_id, &merge_result);
 
                 // Update last_synced_at on the group
-                if let Some(group) = self
-                    .connection_manager
-                    .list_groups()
-                    .into_iter()
-                    .find(|g| g.id == group_id)
-                {
-                    let mut updated = group.clone();
-                    updated.last_synced_at = Some(chrono::Utc::now());
-                    let _ = self.connection_manager.update_group(group_id, updated);
-                }
+                let _ =
+                    self.connection_manager
+                        .record_group_sync(group_id, chrono::Utc::now(), None);
 
                 Ok(report)
             }
@@ -257,11 +260,13 @@ impl AppState {
                     .then(|| (old, new.clone()))
             })
             .collect();
+        let live = self.connection_manager.list_connections_owned();
         crate::vault_ops::migrate_vault_entries_after_group_sync(
             &self.settings,
             old_groups,
             new_groups,
             pairs,
+            live,
             &renamed_groups,
         );
     }
@@ -301,9 +306,9 @@ impl AppState {
                 self.apply_group_merge_result(group.id, merge_result);
 
                 // Update last_synced_at
-                let mut updated = group.clone();
-                updated.last_synced_at = Some(report.timestamp);
-                let _ = self.connection_manager.update_group(group.id, updated);
+                let _ = self
+                    .connection_manager
+                    .record_group_sync(group.id, report.timestamp, None);
             }
             reports.push(report.clone());
         }
@@ -482,26 +487,29 @@ impl AppState {
         // without the deletions another device recorded, a third device would
         // never learn of them. Carrying the union forward guarantees
         // propagation; retention cleanup bounds the set.
-        let tomb_before = self.tombstones.len();
-        self.merge_remote_tombstones(&remote.tombstones);
-        let added_tombstones = self.tombstones.len() != tomb_before;
-
-        let pruned = rustconn_core::sync::cleanup_tombstones(
-            &self.tombstones,
-            self.retention_days_for_sync(),
+        let retention_days = self.retention_days_for_sync();
+        let tombstones_changed = rustconn_core::sync::adopt_remote_tombstones(
+            &mut self.tombstones,
+            &remote.tombstones,
+            retention_days,
         );
-        let pruned_tombstones = pruned.len() != self.tombstones.len();
-        self.tombstones = pruned;
-
-        let tombstones_changed = added_tombstones || pruned_tombstones;
         if tombstones_changed {
             self.persist_tombstones();
         }
 
-        // Re-export only when this import actually changed something locally —
-        // otherwise two devices would ping-pong import↔export forever. Once the
-        // data and tombstone sets converge, the import is a no-op and we stop.
-        if (!report.is_empty() || tombstones_changed)
+        // Re-export only when the file lacks something we have, or this import
+        // changed something: otherwise two devices would ping-pong import↔export
+        // forever. Once the data and tombstone sets converge we stop.
+        //
+        // Not when a remote change failed to apply: the shared file would be
+        // overwritten with a state that lacks it, and the other devices would
+        // lose it for good. The next sync retries from the unchanged file.
+        let unpublished = rustconn_core::sync::has_unpublished_changes(
+            &self.build_simple_sync_local_state(),
+            &remote,
+        );
+        if (!report.is_empty() || tombstones_changed || unpublished)
+            && !report.has_failures()
             && let Err(e) = self.simple_sync_export()
         {
             tracing::warn!(error = %e, "Simple Sync re-export after import failed");
@@ -513,24 +521,6 @@ impl AppState {
     /// Tombstone retention window (days) from sync settings.
     fn retention_days_for_sync(&self) -> u32 {
         self.settings.sync.tombstone_retention_days
-    }
-
-    /// Merges remote tombstones into the local set, de-duplicating by
-    /// `(entity_type, id)` and keeping the latest `deleted_at`.
-    fn merge_remote_tombstones(&mut self, remote: &[Tombstone]) {
-        for rt in remote {
-            if let Some(existing) = self
-                .tombstones
-                .iter_mut()
-                .find(|t| t.entity_type == rt.entity_type && t.id == rt.id)
-            {
-                if rt.deleted_at > existing.deleted_at {
-                    existing.deleted_at = rt.deleted_at;
-                }
-            } else {
-                self.tombstones.push(rt.clone());
-            }
-        }
     }
 
     /// Applies a [`FullMergeResult`] to local data using `remote` as the source
@@ -549,9 +539,14 @@ impl AppState {
             match action.entity_type {
                 SyncEntityType::Group => {
                     if let Some(g) = remote.groups.iter().find(|g| g.id == action.id) {
-                        match self.connection_manager.create_group_from(g.clone()) {
+                        // Deleted here and restored elsewhere: the trash still has
+                        // this device's own fields, and the group leaves it now.
+                        let trashed = self.connection_manager.get_trash_group(action.id);
+                        let merged = merge_remote_group(g, trashed);
+                        match self.connection_manager.create_group_from(merged) {
                             Ok(_) => report.created += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: create group failed");
                             }
                         }
@@ -559,9 +554,13 @@ impl AppState {
                 }
                 SyncEntityType::Connection => {
                     if let Some(c) = remote.connections.iter().find(|c| c.id == action.id) {
-                        match self.connection_manager.create_connection_from(c.clone()) {
+                        // As for a group above.
+                        let trashed = self.connection_manager.get_trash_connection(action.id);
+                        let merged = merge_remote_connection(c, trashed);
+                        match self.connection_manager.create_connection_from(merged) {
                             Ok(_) => report.created += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: create connection failed");
                             }
                         }
@@ -572,6 +571,7 @@ impl AppState {
                         match self.template_manager.create_template(t.clone()) {
                             Ok(_) => report.created += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: create template failed");
                             }
                         }
@@ -582,6 +582,7 @@ impl AppState {
                         match self.snippet_manager.create_snippet_from(s.clone()) {
                             Ok(_) => report.created += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: create snippet failed");
                             }
                         }
@@ -596,29 +597,12 @@ impl AppState {
             match action.entity_type {
                 SyncEntityType::Group => {
                     if let Some(g) = remote.groups.iter().find(|g| g.id == action.id) {
-                        // The remote copy has local-only and Group-Sync fields
-                        // stripped. Preserve this device's own values for them
-                        // so a remote content edit never clobbers our SSH paths,
-                        // UI state, or Master/Import configuration.
-                        let mut merged = g.clone();
-                        if let Some(local) = self.connection_manager.get_group(action.id) {
-                            merged.expanded = local.expanded;
-                            merged.sort_order = local.sort_order;
-                            merged.ssh_key_path = local.ssh_key_path.clone();
-                            merged.ssh_jump_host_id = local.ssh_jump_host_id;
-                            merged.ssh_fallback_jump_host_ids =
-                                local.ssh_fallback_jump_host_ids.clone();
-                            merged.ssh_agent_socket = local.ssh_agent_socket.clone();
-                            merged.kdbx_path_override = local.kdbx_path_override.clone();
-                            merged.secret_backend = local.secret_backend;
-                            merged.secret_backend_off = local.secret_backend_off;
-                            merged.sync_mode = local.sync_mode;
-                            merged.sync_file = local.sync_file.clone();
-                            merged.last_synced_at = local.last_synced_at;
-                        }
+                        let local = self.connection_manager.get_group(action.id);
+                        let merged = merge_remote_group(g, local);
                         match self.connection_manager.update_group(action.id, merged) {
                             Ok(()) => report.updated += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: update group failed");
                             }
                         }
@@ -626,10 +610,15 @@ impl AppState {
                 }
                 SyncEntityType::Connection => {
                     if let Some(c) = remote.connections.iter().find(|c| c.id == action.id) {
+                        let local = self.connection_manager.get_connection(action.id);
+                        let merged_conn = merge_remote_connection(c, local);
                         // Detect name change and migrate credential entry in
                         // the secret backend so the password remains accessible
-                        // under the new name-based key (issue #263).
-                        if let Some(local) = self.connection_manager.get_connection(action.id)
+                        // under the new name-based key (issue #263). The
+                        // migration reads the merged copy: the remote one has
+                        // this device's backend fields stripped, and would
+                        // resolve to the wrong backend.
+                        if let Some(local) = local
                             && local.name != c.name
                             && local.password_source == rustconn_core::models::PasswordSource::Vault
                         {
@@ -641,7 +630,8 @@ impl AppState {
                                 .into_iter()
                                 .cloned()
                                 .collect();
-                            let updated_conn = c.clone();
+                            let live = self.connection_manager.list_connections_owned();
+                            let updated_conn = merged_conn.clone();
                             let protocol_str =
                                 c.protocol_config.protocol_type().as_str().to_lowercase();
                             crate::utils::spawn_blocking_with_callback(
@@ -652,6 +642,7 @@ impl AppState {
                                         &updated_conn,
                                         &old_name,
                                         &protocol_str,
+                                        &live,
                                     )
                                 },
                                 |result| {
@@ -664,23 +655,13 @@ impl AppState {
                                 },
                             );
                         }
-                        // The remote copy has the device-local KeePass database
-                        // path stripped (issue #411); keep this device's own.
-                        let mut merged_conn = c.clone();
-                        if let Some(local) = self.connection_manager.get_connection(action.id) {
-                            merged_conn.kdbx_path_override = local.kdbx_path_override.clone();
-                            // Likewise the device-local backend profile.
-                            merged_conn.secret_backend = local.secret_backend;
-                            merged_conn.secret_backend_off = local.secret_backend_off;
-                            merged_conn.vault_entry.clone_from(&local.vault_entry);
-                            merged_conn.vault_entry_off = local.vault_entry_off;
-                        }
                         match self
                             .connection_manager
-                            .update_connection(action.id, merged_conn)
+                            .update_connection_from_sync(action.id, merged_conn)
                         {
                             Ok(()) => report.updated += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: update connection failed");
                             }
                         }
@@ -688,9 +669,13 @@ impl AppState {
                 }
                 SyncEntityType::Template => {
                     if let Some(t) = remote.templates.iter().find(|t| t.id == action.id) {
-                        match self.template_manager.update_template(action.id, t.clone()) {
+                        match self
+                            .template_manager
+                            .update_template_from_sync(action.id, t.clone())
+                        {
                             Ok(()) => report.updated += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: update template failed");
                             }
                         }
@@ -698,9 +683,13 @@ impl AppState {
                 }
                 SyncEntityType::Snippet => {
                     if let Some(s) = remote.snippets.iter().find(|s| s.id == action.id) {
-                        match self.snippet_manager.update_snippet(action.id, s.clone()) {
+                        match self
+                            .snippet_manager
+                            .update_snippet_from_sync(action.id, s.clone())
+                        {
                             Ok(()) => report.updated += 1,
                             Err(e) => {
+                                report.failed += 1;
                                 tracing::warn!(id = %action.id, error = %e, "Simple Sync: update snippet failed");
                             }
                         }
@@ -726,6 +715,12 @@ impl AppState {
             };
             if deleted {
                 report.deleted += 1;
+            } else if !matches!(
+                action.entity_type,
+                SyncEntityType::Cluster | SyncEntityType::Variable
+            ) {
+                tracing::warn!(id = %action.id, "Simple Sync: delete failed");
+                report.failed += 1;
             }
         }
 
@@ -733,7 +728,13 @@ impl AppState {
         // the UUID merge engine cannot resolve them; instead we additively adopt
         // any non-secret remote variable we do not already have by name. Edits
         // and deletions of variables do not propagate (no per-variable clock).
-        report.created += self.merge_remote_variables(remote);
+        match self.merge_remote_variables(remote) {
+            Ok(added) => report.created += added,
+            Err((not_applied, e)) => {
+                tracing::warn!(error = %e, not_applied, "Simple Sync: variables not saved, rolled back");
+                report.failed += not_applied;
+            }
+        }
 
         report
     }
@@ -741,32 +742,26 @@ impl AppState {
     /// Adds non-secret remote variables not already present locally (by name).
     ///
     /// Returns the number of variables added; persists settings when it changed.
-    /// Existing local variables — including a secret sharing a name — are never
+    /// Existing local variables, including a secret sharing a name, are never
     /// overwritten, as there is no per-variable timestamp to resolve conflicts.
-    fn merge_remote_variables(&mut self, remote: &FullSyncExport) -> usize {
-        let mut added = 0usize;
-        for rv in &remote.variables {
-            // Never adopt secret values from the shared file (defensive — the
-            // exporter already strips them).
-            if rv.is_secret {
-                continue;
-            }
-            let exists = self
-                .settings
-                .global_variables
-                .iter()
-                .any(|v| v.name == rv.name);
-            if !exists {
-                self.settings.global_variables.push(rv.clone());
-                added += 1;
-            }
-        }
-        if added > 0
-            && let Err(e) = self.save_settings()
-        {
-            tracing::warn!(error = %e, "Failed to persist variables after Simple Sync import");
-        }
-        added
+    ///
+    /// # Errors
+    ///
+    /// When the settings cannot be saved the added variables are taken back out
+    /// of memory, so memory and disk agree, and the error comes back with the
+    /// number of variables that could not be applied. The next sync retries.
+    fn merge_remote_variables(
+        &mut self,
+        remote: &FullSyncExport,
+    ) -> Result<usize, (usize, String)> {
+        let mut vars = std::mem::take(&mut self.settings.global_variables);
+        let result = adopt_remote_variables(&mut vars, &remote.variables, |merged| {
+            // `save_settings` reads `self.settings`, so show it the merged list.
+            self.settings.global_variables = merged.to_vec();
+            self.save_settings()
+        });
+        self.settings.global_variables = vars;
+        result
     }
 
     // ========== Import Operations ==========
@@ -783,9 +778,15 @@ impl AppState {
     /// Returns the error text when the parent import group cannot be created.
     pub fn import_connections_with_source(
         &mut self,
-        result: &ImportResult,
+        result: &mut ImportResult,
         source_name: &str,
     ) -> Result<ImportOutcome, String> {
+        // A copy never replaces the connection it was exported from, live or in
+        // the trash.
+        result.renew_used_ids(|id| {
+            self.connection_manager.get_connection(id).is_some()
+                || self.connection_manager.get_trash_connection(id).is_some()
+        });
         let mut imported = 0;
         let mut credential_entries: Vec<(String, rustconn_core::models::Credentials)> =
             Vec::with_capacity(result.credentials.len());
@@ -845,7 +846,7 @@ impl AppState {
                     true // keep in remaining
                 }
             });
-            // Safety: break if no progress (circular parent references)
+            // Guard: break if no progress (circular parent references)
             if remaining.len() == before_len {
                 // Append remaining groups as root-level to avoid infinite loop
                 for g in &remaining {
@@ -896,21 +897,14 @@ impl AppState {
             if let Some(new_id) = new_group_id {
                 // Copy all fields from the imported group to the newly created one
                 if let Some(existing) = self.connection_manager.get_group(new_id) {
-                    let mut updated = existing.clone();
-                    updated.icon = group.icon.clone();
-                    updated.description = group.description.clone();
-                    updated.username = group.username.clone();
-                    updated.domain = group.domain.clone();
-                    updated.password_source = group.password_source.clone();
-                    updated.ssh_auth_method = group.ssh_auth_method.clone();
-                    updated.ssh_key_path = group.ssh_key_path.clone();
-                    updated.ssh_proxy_jump = group.ssh_proxy_jump.clone();
-                    updated.ssh_agent_socket = group.ssh_agent_socket.clone();
-                    updated.offer_as_jump_host = group.offer_as_jump_host;
-                    updated.sort_order = group.sort_order;
-                    updated.expect_rules = group.expect_rules.clone();
-                    updated.post_login_scripts = group.post_login_scripts.clone();
-                    updated.dynamic_folder = group.dynamic_folder.clone();
+                    let mut updated = (*group).clone();
+                    updated.parent_id = existing.parent_id;
+                    // A second group must not write to, or read from, the
+                    // cloud file of the one it was exported from.
+                    updated.sync_mode = existing.sync_mode;
+                    updated.sync_file = existing.sync_file.clone();
+                    updated.last_synced_at = existing.last_synced_at;
+                    updated.sync_origin_id = existing.sync_origin_id;
                     if let Err(e) = self.connection_manager.update_group(new_id, updated) {
                         tracing::warn!(group = %group.name, %e, "Failed to update imported group fields");
                     }
@@ -1038,5 +1032,338 @@ impl AppState {
             connections: imported,
             credential_entries,
         })
+    }
+}
+
+/// `remote` with this device's own copy of the local-only and Group Sync fields
+/// that a Simple Sync export strips, so that a content edit made elsewhere never
+/// clobbers our SSH paths, UI state, or Master/Import configuration. Without
+/// `local` the remote copy is used as is.
+fn merge_remote_group(
+    remote: &ConnectionGroup,
+    local: Option<&ConnectionGroup>,
+) -> ConnectionGroup {
+    let mut merged = remote.clone();
+    if let Some(local) = local {
+        merged.expanded = local.expanded;
+        merged.sort_order = local.sort_order;
+        merged.ssh_key_path.clone_from(&local.ssh_key_path);
+        merged.ssh_jump_host_id = local.ssh_jump_host_id;
+        merged
+            .ssh_fallback_jump_host_ids
+            .clone_from(&local.ssh_fallback_jump_host_ids);
+        merged.ssh_agent_socket.clone_from(&local.ssh_agent_socket);
+        merged
+            .kdbx_path_override
+            .clone_from(&local.kdbx_path_override);
+        merged.secret_backend = local.secret_backend;
+        merged.secret_backend_off = local.secret_backend_off;
+        merged.sync_mode = local.sync_mode;
+        merged.sync_file.clone_from(&local.sync_file);
+        merged.last_synced_at = local.last_synced_at;
+    }
+    merged
+}
+
+/// `remote` with this device's own copy of the fields a Simple Sync export
+/// strips (issue #411): the KeePass database path, the backend profile and
+/// vault entry choices, the port check, the web zoom, the last use, the pin and the
+/// window. Without `local` the remote copy is used as is.
+fn merge_remote_connection(remote: &Connection, local: Option<&Connection>) -> Connection {
+    let mut merged = remote.clone();
+    if let Some(local) = local {
+        merged
+            .kdbx_path_override
+            .clone_from(&local.kdbx_path_override);
+        merged.secret_backend = local.secret_backend;
+        merged.secret_backend_off = local.secret_backend_off;
+        merged.vault_entry.clone_from(&local.vault_entry);
+        merged.vault_entry_off = local.vault_entry_off;
+        merged.skip_port_check = local.skip_port_check;
+        merged.last_connected = local.last_connected;
+        merged.is_pinned = local.is_pinned;
+        merged.pin_order = local.pin_order;
+        merged.window_mode = local.window_mode;
+        merged.window_geometry = local.window_geometry;
+        merged.remember_window_position = local.remember_window_position;
+        if let (ProtocolConfig::Web(web), ProtocolConfig::Web(local_web)) =
+            (&mut merged.protocol_config, &local.protocol_config)
+        {
+            web.zoom_level = local_web.zoom_level;
+        }
+    }
+    merged
+}
+
+/// Adds the non-secret `remote` variables whose name is not in `local` yet.
+///
+/// `persist` stores the merged list. If it fails, `local` is put back as it was
+/// and the number of variables that could not be applied comes back with the
+/// error. The rollback does not look at the error type, so any failure of the
+/// save (disk, a locked store) takes the same path.
+fn adopt_remote_variables<E>(
+    local: &mut Vec<Variable>,
+    remote: &[Variable],
+    persist: impl FnOnce(&[Variable]) -> Result<(), E>,
+) -> Result<usize, (usize, E)> {
+    let before = local.len();
+    for rv in remote {
+        // Never adopt secret values from the shared file (defensive: the
+        // exporter already strips them).
+        if !rv.is_secret && !local.iter().any(|v| v.name == rv.name) {
+            local.push(rv.clone());
+        }
+    }
+    let added = local.len() - before;
+    if added == 0 {
+        return Ok(0);
+    }
+    match persist(local) {
+        Ok(()) => Ok(added),
+        Err(e) => {
+            local.truncate(before);
+            Err((added, e))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustconn_core::config::ConfigManager;
+    use std::path::{Path, PathBuf};
+
+    /// A rename arriving by Simple Sync migrates the password in the backend
+    /// the connection uses here. The export clears that choice, so the
+    /// migration must read the merged copy, which resolves to this device's
+    /// profile, and not the remote one, which resolves to the default.
+    #[test]
+    fn a_synced_rename_resolves_to_this_devices_backend() {
+        let profile = uuid::Uuid::new_v4();
+        let mut local = Connection::new_ssh("db".into(), "10.0.0.1".into(), 22);
+        local.secret_backend = Some(profile);
+        local.kdbx_path_override = Some("/home/u/work.kdbx".into());
+        local.vault_entry = Some(rustconn_core::models::VaultEntryRef {
+            id: "item".into(),
+            name: "Login".into(),
+        });
+        local.skip_port_check = true;
+        let mut remote = local.clone();
+        remote.name = "database".into();
+        remote.skip_port_check = false;
+        remote.secret_backend = None;
+        remote.kdbx_path_override = None;
+        remote.vault_entry = None;
+
+        let merged = merge_remote_connection(&remote, Some(&local));
+        assert_eq!(merged.name, "database");
+        assert_eq!(
+            rustconn_core::secret::resolve_secret_backend(&merged, &[]),
+            Some(profile)
+        );
+        assert_eq!(merged.kdbx_path_override, local.kdbx_path_override);
+        assert_eq!(merged.vault_entry, local.vault_entry);
+        assert!(merged.skip_port_check);
+        assert_eq!(
+            rustconn_core::secret::resolve_secret_backend(&remote, &[]),
+            None,
+            "the remote copy alone loses the profile"
+        );
+        assert_eq!(merge_remote_connection(&remote, None), remote);
+    }
+
+    /// A change that could not be applied is counted on its own. It is not a
+    /// local change (nothing to re-export or reload for it) but it must show.
+    #[test]
+    fn a_failed_change_is_reported_and_is_not_a_local_change() {
+        let report = SimpleSyncReport {
+            failed: 2,
+            ..SimpleSyncReport::default()
+        };
+        assert!(report.is_empty());
+        assert!(report.has_failures());
+        assert!(!SimpleSyncReport::default().has_failures());
+    }
+
+    /// A device with Simple Sync on, and the path of the file it shares in `dir`.
+    fn simple_sync_device(dir: &Path) -> (AppState, PathBuf) {
+        let config = ConfigManager::with_config_dir(dir.join("config"));
+        let mut state = AppState::with_config_manager(config).unwrap();
+        state.settings.sync.simple_sync_enabled = true;
+        state.settings.sync.sync_dir = Some(dir.to_path_buf());
+        state.sync_manager = SyncManager::new(state.settings.sync.clone());
+        (state, dir.join("full-sync.rcn"))
+    }
+
+    /// Writes the shared file as another device would.
+    fn publish(file: &Path, connections: Vec<Connection>, groups: Vec<ConnectionGroup>) {
+        FullSyncExport::build(
+            "0".into(),
+            Uuid::new_v4(),
+            "other".into(),
+            connections,
+            groups,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &[],
+            Vec::new(),
+        )
+        .to_file(file)
+        .unwrap();
+    }
+
+    /// Published with one change missing, the file would lose that change on the
+    /// other devices too. It waits for a sync that applies everything.
+    #[test]
+    fn nothing_is_exported_while_a_change_cannot_be_applied() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let temp = tempfile::TempDir::new().unwrap();
+        let (mut state, file) = simple_sync_device(temp.path());
+        let mine = Connection::new_ssh("mine".into(), "10.0.0.1".into(), 22);
+        let mine = state
+            .connection_manager
+            .create_connection_from(mine)
+            .unwrap();
+        let theirs = Connection::new_ssh("theirs".into(), "10.0.0.2".into(), 22);
+        let mut broken = Connection::new_ssh(String::new(), "10.0.0.3".into(), 22);
+        publish(&file, vec![theirs, broken.clone()], Vec::new());
+        let published = std::fs::read(&file).unwrap();
+
+        let report = state.simple_sync_import_and_apply().unwrap();
+        assert_eq!((report.created, report.failed), (1, 1));
+        assert!(
+            std::fs::read(&file).unwrap() == published,
+            "the shared file was written"
+        );
+
+        broken.name = "repaired".into();
+        publish(&file, vec![broken], Vec::new());
+        let report = state.simple_sync_import_and_apply().unwrap();
+        assert_eq!((report.created, report.failed), (1, 0));
+        let exported = FullSyncExport::from_file(&file).unwrap();
+        assert_eq!(exported.connections.len(), 3);
+        assert!(exported.connections.iter().any(|c| c.id == mine));
+    }
+
+    /// Deleted here, restored on another device: the import brings the entry back
+    /// with this device's own fields, and its old copy leaves the trash.
+    #[test]
+    fn an_import_takes_a_restored_entry_out_of_the_trash() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let temp = tempfile::TempDir::new().unwrap();
+        let (mut state, file) = simple_sync_device(temp.path());
+        let mut conn = Connection::new_ssh("old".into(), "10.0.0.1".into(), 22);
+        conn.is_pinned = true;
+        let mut group = ConnectionGroup::new("old".into());
+        group.ssh_key_path = Some("/home/u/.ssh/work".into());
+        let manager = &mut state.connection_manager;
+        manager.create_connection_from(conn.clone()).unwrap();
+        manager.create_group_from(group.clone()).unwrap();
+        state.delete_connection(conn.id).unwrap();
+        state.delete_group(group.id).unwrap();
+
+        conn.name = "current".into();
+        conn.touch();
+        group.name = "current".into();
+        group.touch();
+        publish(&file, vec![conn.clone()], vec![group.clone()]);
+        let report = state.simple_sync_import_and_apply().unwrap();
+
+        assert_eq!((report.created, report.failed), (2, 0));
+        assert!(state.trash_entries().is_empty());
+        let live = state.get_connection(conn.id).unwrap();
+        assert_eq!(live.name, "current");
+        assert!(live.is_pinned);
+        let live = state.get_group(group.id).unwrap();
+        assert_eq!(live.name, "current");
+        assert_eq!(live.ssh_key_path, group.ssh_key_path);
+    }
+
+    fn var(name: &str, secret: bool) -> Variable {
+        let mut v = Variable::new(name, "x");
+        v.is_secret = secret;
+        v
+    }
+
+    /// Two devices each added a variable: both end up with both, and a name
+    /// both have keeps its local value.
+    #[test]
+    fn add_and_add_keeps_both_and_never_overwrites() {
+        let mut mine = var("shared", false);
+        mine.value = "mine".into();
+        let mut local = vec![var("a", false), mine];
+        let mut theirs = var("shared", false);
+        theirs.value = "theirs".into();
+        let remote = vec![theirs, var("b", false), var("s", true)];
+        let added = adopt_remote_variables(&mut local, &remote, |_| Ok::<(), String>(())).unwrap();
+        assert_eq!(added, 1, "only b: shared exists, s is secret");
+        let names: Vec<_> = local.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["a", "shared", "b"]);
+        assert_eq!(local[1].value, "mine");
+    }
+
+    /// A failed save takes the added variables back out and reports how many
+    /// were lost, whatever the error type is.
+    #[test]
+    fn a_failed_save_rolls_the_variables_back() {
+        #[derive(Debug, PartialEq)]
+        struct Locked;
+        let mut local = vec![var("a", false)];
+        let remote = vec![var("b", false), var("c", false)];
+        let err = adopt_remote_variables(&mut local, &remote, |_| Err(Locked)).unwrap_err();
+        assert_eq!(err, (2, Locked));
+        assert_eq!(local, vec![var("a", false)]);
+    }
+
+    /// A sync that failed once succeeds on the retry, and a repeat sync is a
+    /// no-op that does not even save.
+    #[test]
+    fn a_repeat_sync_is_idempotent_by_name_and_a_retry_succeeds() {
+        let mut local = Vec::new();
+        let remote = vec![var("b", false)];
+        assert!(adopt_remote_variables(&mut local, &remote, |_| Err("disk")).is_err());
+        assert!(local.is_empty());
+        assert_eq!(
+            adopt_remote_variables(&mut local, &remote, |_| Ok::<(), &str>(())),
+            Ok(1)
+        );
+        let again = adopt_remote_variables(&mut local, &remote, |_| -> Result<(), &str> {
+            panic!("nothing changed, nothing to save")
+        });
+        assert_eq!(again, Ok(0));
+        assert_eq!(local.len(), 1);
+    }
+
+    /// A deleted entry that another device restored comes back with what only
+    /// this device knows, taken from its copy in the trash.
+    #[test]
+    fn an_entry_restored_elsewhere_keeps_this_devices_fields() {
+        let remote = ConnectionGroup::new("current".into());
+        let mut trashed = remote.clone();
+        trashed.name = "old".into();
+        trashed.ssh_key_path = Some("/home/u/.ssh/work".into());
+        trashed.sync_mode = rustconn_core::sync::SyncMode::Master;
+        trashed.sync_file = Some("current.rcn".into());
+        let merged = merge_remote_group(&remote, Some(&trashed));
+        assert_eq!(merged.name, "current");
+        assert_eq!(merged.updated_at, remote.updated_at);
+        assert_eq!(merged.ssh_key_path, trashed.ssh_key_path);
+        assert_eq!(merged.sync_mode, trashed.sync_mode);
+        assert_eq!(merged.sync_file, trashed.sync_file);
+        assert_eq!(merge_remote_group(&remote, None).ssh_key_path, None);
+
+        let remote = Connection::new_ssh("current".into(), "10.0.0.1".into(), 22);
+        let mut trashed = remote.clone();
+        trashed.name = "old".into();
+        trashed.last_connected = Some(remote.created_at);
+        trashed.is_pinned = true;
+        let merged = merge_remote_connection(&remote, Some(&trashed));
+        assert_eq!(merged.name, "current");
+        assert_eq!(merged.updated_at, remote.updated_at);
+        assert_eq!(merged.last_connected, trashed.last_connected);
+        assert!(merged.is_pinned);
     }
 }

@@ -6,7 +6,7 @@
 #
 
 Name:           rustconn
-Version:        0.29.0
+Version:        0.30.1
 Release:        0
 # rpmlint caps Summary at 79 characters (summary-too-long, badness 200); the
 # protocol list belongs in %%description, which has room for all of it. Kept in
@@ -401,6 +401,90 @@ done
 %{_datadir}/icons/hicolor/*/apps/io.github.zbndev.RustConnRu.*
 
 %changelog
+* Sun Dec 27 2026 Anton Isaiev <totoshko88@gmail.com> - 0.30.1-0
+- Version bump to 0.30.1
+- Added: rustconn-cli import --update updates saved connections from an import, keeping a copy of connections.toml first (PR #625, @roms2000)
+- Added: the sidebar opens over the session in fullscreen and a cancelled credential prompt leaves it open (PR #629, @roms2000)
+- Fixed: Ctrl+D closes the Welcome tab (issue #635, requested by KFERMercer)
+- Fixed: scripts keep quoted # signs and empty arguments, and expect and readline read the session output as it is (PR #624, @roms2000)
+- Fixed: Cloud Sync stops re-exporting a Master group and exports every change, and Simple Sync keeps the time of the original change, what another device published, the trash state and this device's port check and web zoom (PR #617, #641, @roms2000)
+- Fixed: a remembered keyboard passthrough takes the shortcuts at start, and fullscreen no longer hides the first line of a session (PR #628, #630, @roms2000)
+- Fixed: sync inventory --remove-stale keeps the connection of a skipped entry, and the search finds protocol:winrm (PR #642, #643, @omarmohelal)
+- Changed: keyboard passthrough captures everything but its own toggle, with a switch in Settings to keep Quit and Fullscreen (PR #628, @roms2000)
+- Fixed: embedded RDP and VNC sessions change the picture once, without a gray frame, when the window goes fullscreen or back
+- Fixed: the Ukrainian translation follows the translator's style again (terms by Mykola Zubkov)
+- Changed: the tray menu always offers Show Window, which brings the window to the front, and a click on the icon hides only the window in use
+- Changed: the toolchain is Rust 1.101.0 (MSRV 1.95), and the CI actions taiki-e/install-action 2.91.7 and softprops/action-gh-release 3.1.0
+- Dependencies: async-trait 0.1.95, curve25519-dalek 5.1.1, proc-macro2 1.0.112, zocket 0.2.2
+* Sat Dec 26 2026 Anton Isaiev <totoshko88@gmail.com> - 0.30.0-0
+- Version bump to 0.30.0
+- Added: App Lock, an optional password for the RustConn windows and rustconn-cli, with an option to encrypt the connections and settings on disk (PR #609, #610, @alsoGAMER)
+- Added: Diagnose Connection dialog and rustconn-cli diagnose check a connection in five steps and end in a verdict
+- Added: Environment labels (Production, Staging, Development or custom) for connections and groups, with a text badge and guardrails for Production hosts
+- Added: Import shows a review step: untick entries and see exact and potential duplicates before anything is saved
+- Added: Refresh Credentials and Reconnect in the Troubleshoot menu of a connection and in the menu of a disconnected tab
+- Added: Search in the connection editor; Settings search also finds rows by synonyms
+- Added: Connection Details shows the description, group path, tags, password source, jump hosts, environment and last connection time
+- Added: Duplicate Tab in a detached or tabbed window (PR #613, @roms2000)
+- Added: Minimize in the fullscreen header, which a session in its own window now has too (PR #615, @roms2000)
+- Added: Closing a local shell with a running command asks first (issue #616, requested by fp1us)
+- Fixed: Snippets, templates, clusters and global variables saved by the GUI and rustconn-cli at the same time are merged, not overwritten
+- Fixed: Importing a RustConn export no longer replaces saved connections or snippets, and imports keep group settings, jump hosts and, in batch imports, passwords and snippets (PR #618, #625, @roms2000)
+- Fixed: The ssh_config, Ansible, Asbru-CM, Remmina, SecureCRT and libvirt import and export keep every host and option (PR #621, @roms2000)
+- Fixed: Jump host chains reach every hop in order, and IPv6 addresses work for jump hosts, tunnels, port forwards, external viewers and SFTP (PR #619, #622, @roms2000)
+- Fixed: Remmina import reads passwords through the Secret Service, so it works in Flatpak and Snap
+- Fixed: Simple Sync reports changes it could not apply and rolls back variables when the settings cannot be saved
+- Fixed: Remove from agent no longer guesses a key file
+- Fixed: A crash after the only tab of a window is dragged out, and banners covering the tab bar or a fullscreen session (PR #611, #612, #615, @roms2000)
+- Fixed: The command palette Connect resolves credentials and opens RDP, and Enter runs the selected result (issue #606, reported by runguyenhuu)
+- Fixed: Keyboard passthrough lets no application shortcut back in, Ctrl+W stays with the shell after it is turned off, and the header bar keeps its height (PR #614, #623, #628, #632, @roms2000)
+- Fixed: Broadcast no longer mirrors text RustConn sends itself, a split with Broadcast on refuses its first Production session, and safe paste inserts the text shown in its dialog
+- Fixed: rustconn-cli tables no longer crash on non-Latin names, and Test Script always masks the password (PR #620, @roms2000)
+- Fixed: Escape closes a dialog from its search field, Focus Sidebar shows a hidden sidebar, and buttons keep their width in the compact interface (PR #626, #633, #634, @roms2000)
+- Fixed: The connection editor, the New Connection wizard, Network Scan, Components, the detached window and a monitored session fit a 360 px window (PR #631, @roms2000)
+- Fixed: Screen readers get the right descriptions for sidebar rows, snippet variables and the Import button, and Tab skips layout-only wrappers
+- Dependencies: ksni 0.4.0 (the tray on zbus 6, so the zbus 5 stack is gone), rpassword 8.0.0, zbus 6.9.0, cc 1.16.0, proc-macro2 1.0.109, pastey 0.2.4, rtoolbox 0.0.8, wasm-bindgen 0.2.131; lzma-rust2 stays at 0.26 because zip needs it
+* Thu Dec 24 2026 Anton Isaiev <totoshko88@gmail.com> - 0.29.3-0
+- Version bump to 0.29.3
+- Added: an optional Quick Connect button in the header bar, after the sidebar button (issue #606)
+- Added: an optional Search Connections button in the header bar opens the command palette with recent and saved connections (issue #606)
+- Added: a Fit to Content button on the Sidebar width row; with dragging on, a double click on the sidebar edge fits and keeps the width, a second one restores it
+- Added: Disconnect in the Session page of the connection menu
+- Fixed: embedded RDP keeps the shape of a narrow split pane, without black bars
+- Fixed: embedded VNC and RDP release held mouse buttons when GTK cancels a press, at the current pointer position
+- Fixed: a failed Settings save shows a dialog with Retry and Copy Details; a failed Use OpenH264 save reverts the switch
+- Fixed: Settings, Import, Clusters, Templates, Recordings, Scripts and other dialogs fit a 360 px window
+- Fixed: the busy spinner is visible in the merged tab row; dialogs keep a normal header bar height in compact mode
+- Fixed: the restore prompt defaults to Not Now; the connection context menu has no blank space in compact mode
+- Fixed: the Select Tab list of an empty split pane has no blank strip under a single tab
+- Changed: the connection context menu is short, with Duplicate, Tools and Session pages; the main menu has no Quit and is called Main Menu
+- Changed: delete buttons on list rows are neutral; Highlight Rules and the SSH Agent key lists are settings groups
+- Removed: Compact automatically on small windows; compact is the Compact interface setting only
+- Improved: the RDP and VNC status screens follow High Contrast
+- Dependencies: thiserror 2.0.24, uuid 1.30.0, zune-core 0.5.6, zune-jpeg 0.5.19, the IronRDP family (connector 0.14, session 0.15, rdpdr 0.10, egfx 0.6 and the rest), tray-icon 0.29; lzma-rust2 stays at 0.26 because zip needs it
+* Wed Dec 23 2026 Anton Isaiev <totoshko88@gmail.com> - 0.29.2-0
+- Version bump to 0.29.2
+- Added: compact mode puts the tabs in the header bar, one row instead of two (issue #606)
+- Added: a Keep Header Bar Visible pin keeps the header and tabs shown in fullscreen
+- Fixed: embedded RDP mouse clicks no longer stop after the Back mouse button; buttons GTK cancels or releases unpaired are released on the server (issue #607)
+- Fixed: on macOS the New Connection dialog keeps its columns level, and the tabs stay visible under the menu bar in fullscreen
+- Fixed: no AdwDialog minimum size warnings; an empty split pane fits a small pane
+- Changed: a narrow window keeps Settings and the split buttons in the header bar (issue #606); the Shell button is flat
+- Improved: the New Connection dialog draws only when its layout changes; borders and hover tints follow the libadwaita colours; automatic compact keeps full-height tabs
+- Dependencies: rtoolbox 0.0.7, rustix 1.1.7, zip 9.10.1, zstd 0.14.6, zstd-safe 8.5.0, zstd-sys 2.2.1
+* Tue Dec 22 2026 Anton Isaiev <totoshko88@gmail.com> - 0.29.1-0
+- Version bump to 0.29.1
+- Added: the New Connection wizard has a Group row, starting on the group selected in the sidebar (issue #603)
+- Added: a changed SSH host key on a Proxmox VE folder refresh shows a Host Key Changed dialog with the new key's fingerprint; Replace Key and Retry replaces the old known_hosts entry only after confirmation (issue #605)
+- Fixed: a Proxmox VE folder says when a host key changed instead of reporting it as not known yet (issue #605)
+- Fixed: rustconn-cli import no longer replaces a stored password of a same-named connection and stores passwords in the connection's backend profile
+- Fixed: run-command and run-script --on accept only an exact connection; run-script --format json lists the hosts it left out
+- Fixed: renames, moves, Simple Sync renames and emptying the Trash keep passwords that another connection still uses
+- Fixed: a Proxmox VE VM keeps vm_user across a stop and start; saving a dynamic folder keeps its standalone connections; a timeout names the folder's limit
+- Fixed: KeePass on a macOS set to another language finds missing entries
+- Fixed: unlock dialogs, the vault entry chooser, the key button icons, Custom Command validation and labels follow the GNOME HIG
+- Improved: macOS Keychain and screen-lock tests; macOS CI time limits
+- Dependencies: cipher 0.5.2 -> 0.5.3, fearless_simd 1.3.0 -> 1.4.0, quick-xml 0.42.0 -> 0.43.0
 * Mon Dec 21 2026 Anton Isaiev <totoshko88@gmail.com> - 0.29.0-0
 - Version bump to 0.29.0
 - Added: Proxmox VE dynamic folders list cluster nodes, VMs and containers over SSH; a refresh keeps the connections current

@@ -18,7 +18,7 @@ use rustconn_core::import::{
     RoyalTsImporter, SecureCrtImporter, SshConfigImporter, VirtViewerImporter,
 };
 
-use super::ImportDialog;
+use super::{ImportDialog, set_primary_action};
 use crate::i18n::{i18n, i18n_f};
 
 impl ImportDialog {
@@ -210,6 +210,8 @@ impl ImportDialog {
         let name_label = Label::builder()
             .label(name)
             .halign(gtk4::Align::Start)
+            .xalign(0.0)
+            .wrap(true)
             .css_classes(["heading"])
             .build();
         vbox.append(&name_label);
@@ -217,6 +219,8 @@ impl ImportDialog {
         let desc_label = Label::builder()
             .label(description)
             .halign(gtk4::Align::Start)
+            .xalign(0.0)
+            .wrap(true)
             .css_classes(["dim-label"])
             .build();
         vbox.append(&desc_label);
@@ -350,7 +354,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -442,7 +446,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -538,7 +542,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -644,7 +648,7 @@ impl ImportDialog {
 
                                 *result_cell_clone.borrow_mut() = Some(result);
                                 stack_clone.set_visible_child_name("result");
-                                btn_clone.set_label(&i18n("Done"));
+                                set_primary_action(&btn_clone, &i18n("Import"));
                                 btn_clone.set_sensitive(true);
                             }
                             Err(_native_err) => {
@@ -698,7 +702,7 @@ impl ImportDialog {
 
                                         *result_cell_clone.borrow_mut() = Some(result);
                                         stack_clone.set_visible_child_name("result");
-                                        btn_clone.set_label(&i18n("Done"));
+                                        set_primary_action(&btn_clone, &i18n("Import"));
                                         btn_clone.set_sensitive(true);
                                     }
                                     Err(sync_err) => {
@@ -707,7 +711,7 @@ impl ImportDialog {
                                         result_details_clone.set_text(&i18n_f("Error: {}", &[&sync_err.to_string()]));
 
                                         stack_clone.set_visible_child_name("result");
-                                        btn_clone.set_label(&i18n("Close"));
+                                        set_primary_action(&btn_clone, &i18n("Close"));
                                         btn_clone.set_sensitive(true);
                                     }
                                 }
@@ -801,7 +805,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -892,7 +896,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -983,7 +987,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -1072,7 +1076,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -1161,7 +1165,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -1252,7 +1256,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -1340,7 +1344,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -1426,7 +1430,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -1542,7 +1546,7 @@ impl ImportDialog {
 
                         *result_cell_clone.borrow_mut() = Some(result);
                         stack_clone.set_visible_child_name("result");
-                        btn_clone.set_label(&i18n("Done"));
+                        set_primary_action(&btn_clone, &i18n("Import"));
                         btn_clone.set_sensitive(true);
                     }
                 } else {
@@ -1656,11 +1660,7 @@ impl ImportDialog {
                         ));
 
                         let file_result = Self::import_file_by_extension(path);
-                        // Merge into combined result
-                        combined.connections.extend(file_result.connections);
-                        combined.groups.extend(file_result.groups);
-                        combined.skipped.extend(file_result.skipped);
-                        combined.errors.extend(file_result.errors);
+                        combined.merge(file_result);
                     }
 
                     *source_name_cell_clone.borrow_mut() = i18n("Multiple Files");
@@ -1697,7 +1697,7 @@ impl ImportDialog {
 
                     *result_cell_clone.borrow_mut() = Some(combined);
                     stack_clone.set_visible_child_name("result");
-                    btn_clone.set_label(&i18n("Done"));
+                    set_primary_action(&btn_clone, &i18n("Import"));
                     btn_clone.set_sensitive(true);
                 } else {
                     stack_clone.set_visible_child_name("source");

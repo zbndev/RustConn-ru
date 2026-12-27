@@ -3,6 +3,8 @@
 //! This module provides the `ConfigManager` for loading and saving
 //! configuration files in TOML format.
 
+pub mod app_lock;
+mod encryption;
 pub mod keybindings;
 mod manager;
 pub mod merge;
@@ -10,12 +12,15 @@ pub mod settings;
 mod version_skew;
 pub mod watch;
 
+pub use app_lock::AppLock;
+pub use encryption::{Notice, SavedAppLock, startup_ui_file, take_refused_save};
 pub use keybindings::{
     KeybindingCategory, KeybindingDef, KeybindingSettings, MacroKeybindError, default_keybindings,
     default_passthrough_exceptions, is_valid_accelerator, validate_macro_keybind,
 };
 pub use manager::{
-    ConfigManager, TrashLists, config_dir_override, rustconn_config_dir, set_config_dir_override,
+    BackupStatus, ConfigManager, TrashLists, config_dir_override, rustconn_config_dir,
+    set_config_dir_override,
 };
 pub use settings::{
     AppSettings, BackendProfilesFile, ColorScheme, ConnectionSettings, KeyringRevocations,

@@ -116,6 +116,113 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.30.1" date="2026-12-27">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.30.1</url>
+      <description>
+        <p>Version 0.30.1 - Simple Sync and Cloud Sync fixes, import --update and a fullscreen sidebar:</p>
+        <ul>
+          <li>rustconn-cli import --update updates saved connections from an import and keeps a copy of connections.toml first (contributed by roms2000).</li>
+          <li>The sidebar opens over the session in fullscreen (contributed by roms2000).</li>
+          <li>Ctrl+D closes the Welcome tab (issue #635, requested by KFERMercer).</li>
+          <li>Scripts keep quoted # signs and empty arguments, and expect and readline read the session output as it is (contributed by roms2000).</li>
+          <li>Cloud Sync stops re-exporting a Master group, and Simple Sync keeps the time of the original change, the trash state and this device's port check and web zoom (contributed by roms2000).</li>
+          <li>A remembered keyboard passthrough takes the shortcuts at start, and fullscreen no longer hides the first line of a session (contributed by roms2000).</li>
+          <li>sync inventory --remove-stale keeps the connection of a skipped entry, and the search finds protocol:winrm (contributed by omarmohelal).</li>
+          <li>Keyboard passthrough captures everything but its own toggle, with a switch in Settings to keep Quit and Fullscreen.</li>
+          <li>Embedded RDP and VNC sessions change the picture once, without a gray frame, when the window goes fullscreen or back.</li>
+          <li>The Ukrainian translation follows the translator's style again (contributed by Mykola Zubkov).</li>
+          <li>The tray menu always offers Show Window, which brings the window to the front.</li>
+          <li>Rust 1.101.0 toolchain, newer CI actions and updated dependencies.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.30.0" date="2026-12-26">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.30.0</url>
+      <description>
+        <p>Version 0.30.0 - App Lock, connection diagnostics, environment labels and a review step for imports:</p>
+        <ul>
+          <li>App Lock, an optional password for the RustConn windows and rustconn-cli, with an option to encrypt the connections and settings on disk (contributed by alsoGAMER).</li>
+          <li>Diagnose Connection dialog and rustconn-cli diagnose check a connection in five steps and end in a verdict.</li>
+          <li>Environment labels (Production, Staging, Development or custom) for connections and groups, with a text badge and guardrails for Production hosts.</li>
+          <li>Import shows a review step: untick entries and see exact and potential duplicates before anything is saved.</li>
+          <li>Refresh Credentials and Reconnect in the Troubleshoot menu of a connection and in the menu of a disconnected tab.</li>
+          <li>Search in the connection editor; Settings search also finds rows by synonyms.</li>
+          <li>Connection Details shows the description, group path, tags, password source, jump hosts, environment and last connection time.</li>
+          <li>Duplicate Tab in a detached or tabbed window (contributed by roms2000).</li>
+          <li>Minimize in the fullscreen header, which a session in its own window now has too (contributed by roms2000).</li>
+          <li>Closing a local shell with a running command asks first (issue #616, requested by fp1us).</li>
+          <li>Snippets, templates, clusters and global variables saved by the GUI and rustconn-cli at the same time are merged, not overwritten.</li>
+          <li>Importing a RustConn export no longer replaces saved connections or snippets, and imports keep group settings, jump hosts and, in batch imports, passwords and snippets (contributed by roms2000).</li>
+          <li>The ssh_config, Ansible, Asbru-CM, Remmina, SecureCRT and libvirt import and export keep every host and option (contributed by roms2000).</li>
+          <li>Jump host chains reach every hop in order, and IPv6 addresses work for jump hosts, tunnels, port forwards, external viewers and SFTP (contributed by roms2000).</li>
+          <li>Remmina import reads passwords through the Secret Service, so it works in Flatpak and Snap.</li>
+          <li>Simple Sync reports changes it could not apply and rolls back variables when the settings cannot be saved.</li>
+          <li>Remove from agent no longer guesses a key file.</li>
+          <li>A crash after the only tab of a window is dragged out, and banners covering the tab bar or a fullscreen session (contributed by roms2000).</li>
+          <li>The command palette Connect resolves credentials and opens RDP, and Enter runs the selected result (issue #606, reported by runguyenhuu).</li>
+          <li>Keyboard passthrough lets no application shortcut back in, Ctrl+W stays with the shell after it is turned off, and the header bar keeps its height (contributed by roms2000).</li>
+          <li>Broadcast no longer mirrors text RustConn sends itself, a split with Broadcast on refuses its first Production session, and safe paste inserts the text shown in its dialog.</li>
+          <li>rustconn-cli tables no longer crash on non-Latin names, and Test Script always masks the password (contributed by roms2000).</li>
+          <li>Escape closes a dialog from its search field, Focus Sidebar shows a hidden sidebar, and buttons keep their width in the compact interface (contributed by roms2000).</li>
+          <li>The connection editor, the New Connection wizard, Network Scan, Components, the detached window and a monitored session fit a 360 px window (contributed by roms2000).</li>
+          <li>Screen readers get the right descriptions for sidebar rows, snippet variables and the Import button, and Tab skips layout-only wrappers.</li>
+          <li>Dependencies: ksni 0.4.0, which moves the tray icon to zbus 6, rpassword 8.0.0, zbus 6.9.0 and smaller updates.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.29.3" date="2026-12-24">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.29.3</url>
+      <description>
+        <p>Version 0.29.3 - a Quick Connect header button, a sidebar that fits its names, and fixes for narrow windows:</p>
+        <ul>
+          <li>An optional Quick Connect button in the header bar.</li>
+          <li>An optional Search Connections button in the header bar finds saved and recent connections without showing the sidebar.</li>
+          <li>A Fit to Content button sets the sidebar width to the connection names; a double click on the sidebar edge does the same.</li>
+          <li>Disconnect is also in the Session page of the connection menu.</li>
+          <li>Embedded RDP fills a narrow split pane without black bars.</li>
+          <li>Embedded VNC and RDP no longer leave a mouse button held on the server.</li>
+          <li>A failed Settings save shows a dialog with Retry instead of a toast.</li>
+          <li>Settings and most dialogs fit a 360 px window.</li>
+          <li>The connection context menu is shorter, with Duplicate, Tools and Session pages.</li>
+          <li>Removed: Compact automatically on small windows; compact is the Compact interface setting only.</li>
+          <li>The RDP and VNC status screens follow High Contrast.</li>
+          <li>Dependencies: thiserror 2.0.24, uuid 1.30.0, zune-core 0.5.6, zune-jpeg 0.5.19, the IronRDP family (connector 0.14, session 0.15, rdpdr 0.10, egfx 0.6 and the rest) and tray-icon 0.29; lzma-rust2 stays at 0.26.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.29.2" date="2026-12-23">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.29.2</url>
+      <description>
+        <p>Version 0.29.2 - tabs in the header bar in compact mode and a fix for embedded RDP mouse clicks:</p>
+        <ul>
+          <li>The tabs move into the header bar in compact mode, so the session gets the height of a second row.</li>
+          <li>A pin keeps the header bar and tabs shown in fullscreen.</li>
+          <li>Embedded RDP mouse clicks no longer stop working after the Back mouse button.</li>
+          <li>On macOS the New Connection dialog keeps its columns level and the tabs stay visible under the menu bar in fullscreen.</li>
+          <li>A narrow window keeps Settings and the split buttons in the header bar.</li>
+          <li>An empty split pane fits a small pane.</li>
+          <li>Dependencies: rtoolbox 0.0.7, rustix 1.1.7, zip 9.10.1, zstd 0.14.6, zstd-safe 8.5.0, zstd-sys 2.2.1.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.29.1" date="2026-12-22">
+      <url>https://github.com/totoshko88/RustConn/releases/tag/v0.29.1</url>
+      <description>
+        <p>Version 0.29.1 - a group choice in the New Connection wizard, a confirmation dialog for a changed SSH host key, and fixes from a code audit:</p>
+        <ul>
+          <li>The New Connection wizard has a Group row, starting on the group selected in the sidebar.</li>
+          <li>A changed SSH host key on a Proxmox VE folder refresh shows a Host Key Changed dialog with the new key's fingerprint; the old entry is replaced only after confirmation.</li>
+          <li>A Proxmox VE folder says when a host key changed instead of reporting it as not known yet.</li>
+          <li>rustconn-cli import no longer replaces a stored password of a same-named connection.</li>
+          <li>rustconn-cli run-command and run-script --on accept only an exact connection.</li>
+          <li>Renames, moves and emptying the Trash keep passwords that another connection still uses.</li>
+          <li>A Proxmox VE VM keeps its vm_user across a stop and start.</li>
+          <li>KeePass on a macOS set to another language finds missing entries.</li>
+          <li>Unlock dialogs, the vault entry chooser, the key button icons and labels follow the GNOME guidelines.</li>
+          <li>Dependencies: cipher 0.5.3, fearless_simd 1.4.0, quick-xml 0.43.0.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.29.0" date="2026-12-21">
       <url>https://github.com/totoshko88/RustConn/releases/tag/v0.29.0</url>
       <description>

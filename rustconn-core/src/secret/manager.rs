@@ -899,10 +899,7 @@ impl std::fmt::Debug for SecretManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Cache size is read with try_read to avoid blocking in Debug.
         // If the lock is contended we report `?` rather than waiting.
-        let cache_size = self
-            .cache
-            .try_read()
-            .map_or_else(|_| None, |c| Some(c.len()));
+        let cache_size = self.cache.try_read().ok().map(|c| c.len());
 
         let backend_ids: Vec<&'static str> = self.backends.iter().map(|b| b.backend_id()).collect();
 
@@ -957,6 +954,70 @@ mod debug_tests {
             !rendered.contains("hunter2-update-secret"),
             "Debug output must not contain the plaintext password: {rendered}"
         );
+    }
+}
+
+/// On macOS every keyring-shaped choice, in the default settings and in a
+/// backend profile, is served by the Keychain: libsecret is not compiled
+/// there. Building the manager touches no Keychain item.
+#[cfg(all(test, feature = "system-keyring", target_os = "macos"))]
+mod macos_backend_tests {
+    use super::*;
+    use crate::config::{SecretBackendProfile, SecretBackendType, SecretSettings};
+
+    fn backend_ids(settings: &SecretSettings) -> Vec<&'static str> {
+        SecretManager::build_from_settings(settings)
+            .backends
+            .iter()
+            .map(|b| b.backend_id())
+            .collect()
+    }
+
+    #[test]
+    fn keyring_choices_are_the_keychain_with_the_file_as_fallback() {
+        for backend in [
+            SecretBackendType::MacOsKeychain,
+            SecretBackendType::LibSecret,
+            SecretBackendType::KeePassXc,
+            SecretBackendType::KdbxFile,
+        ] {
+            let settings = SecretSettings {
+                preferred_backend: backend,
+                ..SecretSettings::default()
+            };
+            assert_eq!(
+                backend_ids(&settings),
+                ["macos_keychain", "encrypted_file"],
+                "{backend:?}"
+            );
+        }
+        assert_eq!(
+            backend_ids(&SecretSettings::default()),
+            ["macos_keychain", "encrypted_file"]
+        );
+    }
+
+    #[test]
+    fn a_keyring_profile_is_the_keychain() {
+        for backend in [SecretBackendType::LibSecret, SecretBackendType::KeePassXc] {
+            let profile =
+                SecretBackendProfile::new("Mac".into(), backend, std::path::Path::new("/data"));
+            assert_eq!(
+                backend_ids(&profile.settings).first().copied(),
+                Some("macos_keychain"),
+                "{backend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_fallback_only_the_keychain_is_asked() {
+        let settings = SecretSettings {
+            preferred_backend: SecretBackendType::LibSecret,
+            enable_fallback: false,
+            ..SecretSettings::default()
+        };
+        assert_eq!(backend_ids(&settings), ["macos_keychain"]);
     }
 }
 

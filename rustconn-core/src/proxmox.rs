@@ -1031,8 +1031,9 @@ pub fn folder_probe(source: &ProxmoxSource, group_id: uuid::Uuid) -> crate::mode
 /// discovery. The password is left out: it comes from the secret backend,
 /// which the caller reads with [`folder_probe`].
 ///
-/// A jump host chosen as a saved connection is reached as `user@host:port`;
-/// one that needs its own password is not supported here.
+/// The jump hosts are in the order the SSH monitoring command takes them, the one
+/// closest to the Proxmox host first. One that needs its own password is not
+/// supported here.
 #[must_use]
 pub fn folder_login(
     probe: &crate::models::Connection,
@@ -1045,16 +1046,8 @@ pub fn folder_login(
     let identity_file = inherit::resolve_ssh_key_path(probe, groups)
         .and_then(|p| crate::resolve_key_path(&p))
         .map(|p| p.to_string_lossy().into_owned());
-    let jump_host = inherit::resolve_ssh_proxy_jump(probe, groups, network).or_else(|| {
-        let id = inherit::resolve_ssh_jump_host_id(probe, groups, network)?;
-        let jump = connections.iter().find(|c| c.id == id)?;
-        let user = jump
-            .username
-            .as_deref()
-            .map(|u| format!("{u}@"))
-            .unwrap_or_default();
-        Some(format!("{user}{}:{}", jump.host, jump.port))
-    });
+    let chain = crate::connection::resolve_jump_chain(probe, connections, groups, network);
+    let jump_host = (!chain.is_empty()).then(|| chain.hops.join(","));
     SshLogin {
         identity_file,
         password: None,
@@ -1087,8 +1080,9 @@ fn sudo_input<'a>(source: &ProxmoxSource, login: &'a SshLogin) -> Option<&'a Sec
 ///
 /// # Errors
 ///
-/// Returns [`DynamicFolderError::Proxmox`] with a message saying what
-/// to do when the host cannot be reached, refuses the login, does not know
+/// Returns [`DynamicFolderError::ProxmoxHostKeyChanged`] when the key of the
+/// host or a jump host changed, and [`DynamicFolderError::Proxmox`] with a
+/// message saying what to do when the host cannot be reached, refuses the login, does not know
 /// `pvesh` or returns something else than its guest list.
 pub async fn discover(
     source: &ProxmoxSource,
@@ -1115,7 +1109,17 @@ pub async fn discover(
         sudo_input(source, login),
     )
     .await
-    .map_err(|e| DynamicFolderError::Proxmox(explain_ssh_failure(&source.host, &e)))?;
+    .map_err(|e| match e {
+        crate::monitoring::SshExecError::HostKeyChanged { change, output } => {
+            DynamicFolderError::ProxmoxHostKeyChanged {
+                change,
+                message: explain_ssh_failure(&source.host, &output),
+            }
+        }
+        crate::monitoring::SshExecError::Failed(output) => {
+            DynamicFolderError::Proxmox(explain_ssh_failure(&source.host, &output))
+        }
+    })?;
 
     let mut discovery =
         parse_discovery_output(&output).map_err(|e| DynamicFolderError::Proxmox(e.to_string()))?;
@@ -1174,12 +1178,14 @@ pub fn explain_ssh_failure(host: &str, error: &str) -> String {
     let error = &error
         .replace(&format!("{SUDO_MARKER}nopasswd"), "")
         .replace(&format!("{SUDO_MARKER}password"), "");
-    let hint = if error.contains("Host key verification failed") {
+    // A changed key also prints "Host key verification failed", so it is
+    // tested first.
+    let hint = if crate::ssh_host_key::is_changed_host_key(error) {
+        format!("The host key of {host} has changed. Check the host, then update known_hosts")
+    } else if error.contains("Host key verification failed") {
         format!(
             "The host key of {host} is not known yet. Connect to {host} once over SSH and accept its key, then refresh"
         )
-    } else if error.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        format!("The host key of {host} has changed. Check the host, then update known_hosts")
     } else if error.contains("Permission denied") {
         format!(
             "{host} refused the login. Set a key or a stored password on this folder, and log in as root or as a user that may use sudo"
@@ -1209,10 +1215,15 @@ pub fn explain_ssh_failure(host: &str, error: &str) -> String {
         format!("{host} has no pvesh command: it does not look like a Proxmox VE node")
     } else if error.contains("Could not resolve hostname") {
         format!("The host name {host} cannot be resolved")
+    } else if error.contains("timed out after") {
+        // The folder's own timeout, not the network's: the host may well be
+        // reachable and only slow to list its guests.
+        format!(
+            "Listing the guests of {host} took longer than this folder's timeout. Raise the timeout in the folder settings, or check that {host} answers over SSH"
+        )
     } else if error.contains("Connection refused")
         || error.contains("Connection timed out")
         || error.contains("No route to host")
-        || error.contains("timed out after")
     {
         format!("{host} cannot be reached over SSH")
     } else {
@@ -1886,6 +1897,10 @@ mod tests {
         let cases = [
             ("Host key verification failed.", "not known yet"),
             (
+                "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key for pve has changed and you have requested strict checking.\nHost key verification failed.",
+                "has changed",
+            ),
+            (
                 "root@pve: Permission denied (publickey,password).",
                 "refused the login",
             ),
@@ -1897,6 +1912,10 @@ mod tests {
             (
                 "ssh: connect to host pve port 22: Connection refused",
                 "cannot be reached",
+            ),
+            (
+                "SSH command timed out after 30s",
+                "took longer than this folder's timeout",
             ),
             (
                 "sudo: a password is required",

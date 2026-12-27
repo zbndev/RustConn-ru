@@ -32,7 +32,7 @@ env:
   # Why this is duplicated here at all: rust-toolchain.toml is honoured by cargo
   # (a rustup proxy) but the install action cannot read it, so if this said
   # `stable` every job would install stable AND then have the toolchain file pull
-  # 1.99.0 on the first cargo call — two toolchains downloaded per job.
+  # 1.101.0 on the first cargo call — two toolchains downloaded per job.
   #
   # The `msrv` job deliberately does NOT use this; it pins 1.95.0 and overrides
   # the toolchain file with RUSTUP_TOOLCHAIN.
@@ -42,12 +42,20 @@ env:
   # drift gate would NOT catch that: it reads this line as raw text with sed and
   # would see "1.100" matching the toml. The quoting is the only thing standing
   # between that typo and a silently wrong toolchain.
-  RUST_TOOLCHAIN: '1.99.0'
+  RUST_TOOLCHAIN: '1.101.0'
 
 jobs:
   check:
     name: Check
     runs-on: ubuntu-26.04
+    # A lint warning in a workspace crate fails the build (build.warnings,
+    # respected since cargo 1.97). Only the clippy step denied warnings before, so
+    # a warning that shows only in a test, all-features or powerset build passed.
+    # Set per job, not in .cargo/config.toml, which the 1.95 MSRV job, distro and
+    # Flatpak builds also read. Same in test, test-core, property-tests and
+    # feature-powerset. Measured clean locally on 2026-12-19 before it was set.
+    env:
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v7
 
@@ -60,7 +68,7 @@ jobs:
         uses: ./.github/actions/install-deps
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo
 
@@ -140,6 +148,13 @@ jobs:
       - name: No new duplicate dependencies
         run: ./scripts/check-dup-deps.sh
 
+      # Cargo cannot extend an inherited lint table, so rustconn/Cargo.toml copies
+      # [workspace.lints] by hand and has drifted from it twice. This fails when
+      # the two differ outside the script's commented allowlist. python3 +
+      # tomllib only, no toolchain.
+      - name: GUI crate lint table matches the workspace
+        run: ./scripts/check-lint-tables.sh
+
       # typos.toml has been in the repo, fully configured, since before this
       # job existed — with extend-ignore-re for UUIDs, hex salts and commit
       # hashes — but nothing ever ran it. A config without a runner is decoration.
@@ -154,7 +169,7 @@ jobs:
       # SHA — this action downloads and executes a binary, which is the last
       # place to accept a moving tag.
       - name: Install cargo-machete
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           # The tool is version-pinned too, not just the action. An unpinned
           # `cargo-machete` would let a new upstream release turn CI red with no
@@ -275,7 +290,7 @@ jobs:
       # target/ exactly as the old cache did; the clean runs after restore and
       # removes the workspace crates regardless of how they got there.
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-clippy
 
@@ -366,6 +381,8 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-26.04
+    env:
+      CARGO_BUILD_WARNINGS: deny  # see the check job
     steps:
       - uses: actions/checkout@v7
 
@@ -378,31 +395,35 @@ jobs:
         uses: ./.github/actions/install-deps
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-test
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           # Version-pinned like the other tools in this file.
-          tool: cargo-nextest@0.9.146
+          tool: cargo-nextest@0.9.154
 
       # nextest runs each test in its own process with more parallelism and
       # per-test retry/timeout, but it deliberately does NOT run doctests — so
       # the `--doc` leg below is required, not optional, to keep that coverage.
+      # `--profile ci` (.config/nextest.toml) runs every test instead of stopping
+      # at the first failure and lists slow tests in the summary.
       - name: Run tests
-        run: cargo nextest run --workspace
+        run: cargo nextest run --profile ci --workspace
 
       - name: Run doctests
         run: cargo test --workspace --doc
 
       - name: Run CLI tests (full features)
-        run: cargo nextest run -p rustconn-cli --features full
+        run: cargo nextest run --profile ci -p rustconn-cli --features full
 
   test-core:
     name: Test Core (no GUI)
     runs-on: ubuntu-26.04
+    env:
+      CARGO_BUILD_WARNINGS: deny  # see the check job
     steps:
       - uses: actions/checkout@v7
 
@@ -412,19 +433,19 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-core
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-nextest@0.9.146
+          tool: cargo-nextest@0.9.154
 
       # nextest skips doctests; rustconn-core carries runnable doctests, so the
       # --doc leg is required to keep them covered.
       - name: Run core tests
-        run: cargo nextest run -p rustconn-core --all-features
+        run: cargo nextest run --profile ci -p rustconn-core --all-features
 
       - name: Run core doctests
         run: cargo test -p rustconn-core --all-features --doc
@@ -436,6 +457,8 @@ jobs:
     # compilation of rustconn-core --all-features adds several more. 10 min
     # was too tight and canceled the step mid-run despite tests passing.
     timeout-minutes: 25
+    env:
+      CARGO_BUILD_WARNINGS: deny  # see the check job
     steps:
       - uses: actions/checkout@v7
 
@@ -445,18 +468,18 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-proptest
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-nextest@0.9.146
+          tool: cargo-nextest@0.9.154
 
       # A single integration-test target, so no doctest leg is needed here.
       - name: Run property tests
-        run: cargo nextest run -p rustconn-core --all-features --test property_tests
+        run: cargo nextest run --profile ci -p rustconn-core --all-features --test property_tests
 
   # The `#[ignore]`d GTK tests need a display and one process each (GTK
   # initialises once per process), so `cargo nextest` in the `test` job skips
@@ -479,7 +502,7 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends xvfb
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-gui-tests
 
@@ -509,7 +532,7 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends xvfb gdb
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-gui-smoke
 
@@ -541,10 +564,10 @@ jobs:
   msrv:
     name: MSRV (1.95)
     runs-on: ubuntu-26.04
-    # RUSTUP_TOOLCHAIN overrides rust-toolchain.toml, which pins 1.99.0 for
+    # RUSTUP_TOOLCHAIN overrides rust-toolchain.toml, which pins 1.101.0 for
     # development. Without this the toolchain file would win over the
     # `rustup default 1.95.0` that the install action performs, and this job
-    # would silently re-test 1.99.0 while still calling itself MSRV.
+    # would silently re-test 1.101.0 while still calling itself MSRV.
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
     steps:
@@ -569,7 +592,7 @@ jobs:
         uses: ./.github/actions/install-deps
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-msrv
 
@@ -592,6 +615,9 @@ jobs:
   macos-sys:
     name: macOS (-sys crates)
     runs-on: macos-latest
+    # A hung job would otherwise run to GitHub's 360-minute default while the
+    # gate below goes green with a warning. A warm run takes about a minute.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -607,7 +633,7 @@ jobs:
         run: brew install gettext
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-macos-sys
 
@@ -652,8 +678,161 @@ jobs:
             -p rustconn-dock-sys \
             -p rustconn-lock-sys
 
-  # Require this single gate when reviewing an update branch.
-  # Run even when a dependency fails or is cancelled, and propagate that result.
+  macos-formula:
+    name: macOS Homebrew formula
+    runs-on: macos-latest
+    # Same reason as macos-sys; a full formula build takes about 15 minutes.
+    timeout-minutes: 45
+    # Why this job exists.
+    #
+    # The Homebrew formula (packaging/macos/rustconn.rb) is the primary macOS
+    # artifact, yet nothing built it in CI: update-homebrew in release.yml runs on
+    # ubuntu, copies the file into the tap and patches url+sha256 — so a formula
+    # that no longer builds (a stale dependency, a broken feature ladder, a
+    # packaging step like the iconutil regression that shipped in 0.21.x) was only
+    # discovered by the first user to `brew install`, after the release. This job
+    # exercises the formula before that.
+    #
+    # The syntax and style checks gate — they are cheap and a red formula must not
+    # merge. The build-from-source step is non-gating (continue-on-error): it is a
+    # ~20-minute Homebrew build of gtk4/libadwaita/vte3/webkit and occasionally
+    # flaky, so it informs rather than blocks, exactly like update-obs and
+    # update-homebrew are kept off the release's critical path.
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Formula syntax (ruby -c)
+        run: ruby -c packaging/macos/rustconn.rb
+
+      # The committed .icns is what every build ships, because macOS 27's
+      # iconutil rejects valid iconsets (#323). make-iconset.sh deliberately only
+      # *warns* when the recorded SVG hash no longer matches — a stale icon is
+      # cosmetic and refusing to build over it would reintroduce the failure the
+      # prebuilt exists to avoid. This is where that warning becomes a gate: here
+      # a mismatch costs a red job, not a broken install.
+      - name: Prebuilt icon matches the SVG
+        run: |
+          ./scripts/make-iconset.sh --check \
+            rustconn/assets/icons/hicolor/scalable/apps/io.github.zbndev.RustConnRu.svg
+
+      # `brew style` must be pointed at a path that *looks like* a tap, not at the
+      # file where it lives. Its first version ran
+      # `brew style packaging/macos/rustconn.rb` and was red on arrival with 13
+      # offences, seven of which were not defects at all:
+      #
+      #   * Homebrew's Library/.rubocop.yml switches cops off by path. Sorbet/
+      #     StrictSigil, Sorbet/TrueSigil, Style/Documentation and Style/Frozen
+      #     StringLiteralComment all carry `Exclude: **/{Formula,Casks}/**/*.rb`.
+      #     Outside such a path rubocop treats a formula as ordinary Ruby and
+      #     demands a type sigil, a magic comment and a class doc comment — none of
+      #     which any formula in homebrew-core has, `wget.rb` included.
+      #   * The three FormulaAudit/Checksum offences were about
+      #     `sha256 "PLACEHOLDER_SHA256"`, which is deliberate and required:
+      #     release.sh gates on it and release.yml rewrites it with the measured
+      #     hash of the release tarball — a tarball that does not exist until the
+      #     tag is pushed, so a real hash cannot live in-tree.
+      #
+      # So: copy the formula under a `Formula/` directory and substitute a
+      # syntactically valid dummy hash. What is left is the offences that are
+      # really about the formula. Two flags are load-bearing:
+      #
+      #   * `FormulaAuditStrict` is `brew style`'s own default exclusion — passing
+      #     `--except-cops` *replaces* that default rather than adding to it
+      #     (see `dev-cmd/style.rb`), so dropping it here would silently enable a
+      #     whole cop department.
+      #   * `FormulaAudit/Text` wants `cargo install *std_cargo_args`, which this
+      #     formula cannot use; the reason is documented at the `system "cargo"`
+      #     call. It is waived here rather than with a `rubocop:disable` comment
+      #     because Style/DisableCopsWithinSourceCodeDirective is *enabled* for
+      #     `Formula/` paths, so the directive would itself be an offence.
+      #   * `FormulaAudit/InstallSteps` demands `post_install_steps` instead of a
+      #     `post_install` method. Its declarative runner only knows a fixed set
+      #     of named actions and cannot express our lsregister / schema / icon
+      #     commands; defining a `post_install_steps` *method* instead shadows the
+      #     registrar and fires those commands during `brew info --json=v2`, which
+      #     is issue #386. So this formula keeps the (odeprecated) `post_install`
+      #     hook deliberately — see the comment at `def post_install` — and the
+      #     cop is waived here for the same directive reason as FormulaAudit/Text.
+      - name: Formula style (brew style)
+        run: |
+          set -euo pipefail
+          tap_dir="${RUNNER_TEMP}/formula-style/Formula"
+          mkdir -p "$tap_dir"
+          # Any 64-char lowercase hex satisfies the checksum cops. The formula's
+          # own digest is deterministic and obviously not a tarball hash, so a
+          # reader of this log cannot mistake it for the real one.
+          dummy_sha="$(shasum -a 256 packaging/macos/rustconn.rb | cut -d' ' -f1)"
+          sed "s|^\(  sha256 \"\)PLACEHOLDER_SHA256\(\".*\)|\1${dummy_sha}\2|" \
+              packaging/macos/rustconn.rb > "$tap_dir/rustconn.rb"
+          # Prove the substitution happened. Without this the step would silently
+          # keep testing the placeholder if release.sh's template shape ever moves.
+          if ! grep -qE '^  sha256 "[a-f0-9]{64}"$' "$tap_dir/rustconn.rb"; then
+            echo "::error::could not substitute PLACEHOLDER_SHA256 — has the template changed?"
+            exit 1
+          fi
+          brew style --except-cops=FormulaAuditStrict,FormulaAudit/Text,FormulaAudit/InstallSteps \
+                     "$tap_dir/rustconn.rb"
+
+      # Non-gating: a real build of the formula, so a packaging or dependency
+      # break shows up here rather than in a user's terminal. The formula builds
+      # with --no-default-features (web-embedded cannot build on macOS), so this
+      # is the same feature set users get. Runs only on push to main and manual
+      # dispatch, not on every PR, to keep runner minutes reasonable.
+      #
+      # What this does NOT check, so nobody reads more into a green tick than is
+      # there: `brew install` fetches the tarball named by the formula's `url` and
+      # `sha256`, which point at the last *published* release. So this validates
+      # the formula's packaging steps — dependencies, the feature ladder, msgfmt,
+      # the iconset, post_install — against released source, not against the code
+      # on this branch. A break introduced by a commit here surfaces on the next
+      # release's run, not this one. Catching it earlier would mean overriding
+      # `url` to the checkout, which changes what the formula under test is.
+      - name: Build from source (informational)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        # Install through a real local tap with the real tarball hash. Two traps
+        # had to be cleared, both of which showed up as red annotations on this
+        # otherwise-green (continue-on-error) job and masked real ones:
+        #   1. Modern Homebrew removed `brew install ./file.rb` — it rejects any
+        #      formula not inside a registered tap ("requires formulae to be in a
+        #      tap"), and a tap is a git repo under Library/Taps, not just a dir
+        #      named Formula/. `brew tap-new` creates that repo.
+        #   2. The in-tree formula carries sha256 "PLACEHOLDER_SHA256" (release.yml
+        #      patches it only at release time). `--build-from-source` still
+        #      downloads the tarball named by `url` and verifies its hash, so a
+        #      placeholder or a dummy makes brew abort with "different checksum".
+        #      We compute the real hash of that tarball and substitute it, the
+        #      same thing release.yml's own `sha` step does. The url points at a
+        #      published tag; if that tag's tarball is not reachable (e.g. on a PR
+        #      before any release), skip rather than fail — this step is advisory.
+        run: |
+          set -uo pipefail
+          url="$(awk -F'"' '/^  url /{print $2; exit}' packaging/macos/rustconn.rb)"
+          if ! curl --retry 3 --retry-all-errors -fsSL "$url" -o source.tar.gz; then
+            echo "::notice::formula tarball not reachable ($url) — skipping informational build"
+            exit 0
+          fi
+          real_sha="$(shasum -a 256 source.tar.gz | cut -d' ' -f1)"
+          brew tap-new local/rustconn
+          tap_dir="$(brew --repository local/rustconn)/Formula"
+          mkdir -p "$tap_dir"
+          sed "s|^\(  sha256 \"\)PLACEHOLDER_SHA256\(\".*\)|\1${real_sha}\2|" \
+              packaging/macos/rustconn.rb > "$tap_dir/rustconn.rb"
+          brew install --build-from-source --verbose local/rustconn/rustconn
+
+  # Single success-gate. Branch protection should require THIS job alone instead
+  # of enumerating every job above: a new job added to the matrix is then covered
+  # automatically (it just needs adding to `needs` here), closing the hole where
+  # a job outside the protected list could go red without blocking a merge.
+  #
+  # `if: always()` so the gate runs even when an upstream job failed or was
+  # cancelled (without it, a failed need would skip this job and branch
+  # protection would see a skip, not a failure). The check fails on any need in
+  # `failure` or `cancelled`; `skipped` is allowed, because jobs legitimately
+  # skip on PRs (e.g. the push/dispatch-only macOS legs) and treating a skip as a
+  # failure would make every PR red. macos-formula's own build step is
+  # `continue-on-error`, so that job reports success regardless — its result is
+  # intentionally not a merge blocker.
 
   # Public-API drift check for the rustconn-core library (cargo-semver-checks).
   #
@@ -692,16 +871,19 @@ jobs:
         uses: ./.github/actions/install-deps
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-semver
 
       - name: Install cargo-semver-checks
-        # v2.87.25 or later: v2.87.20 had no prebuilt for cargo-semver-checks 0.51.0 and
-        # fell back to a slow cargo-binstall with an "is not supported" warning.
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        # install-action carries a manifest of the tool versions it has prebuilts
+        # for; a version newer than its manifest falls back to a slow
+        # cargo-binstall with an "is not supported" warning (v2.87.20 did that for
+        # semver-checks 0.51.0). Bump the action with the tool: v2.91.2 was the
+        # first release whose manifest lists cargo-nextest 0.9.154.
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-semver-checks@0.51.0
+          tool: cargo-semver-checks@0.52.0
 
       - name: cargo semver-checks (baseline = latest tag)
         shell: bash
@@ -721,8 +903,8 @@ jobs:
           # ".../tests/target" annotations this job sometimes shows: they are
           # advisory noise, not a failure, and they are NOT emitted by
           # cargo-semver-checks. Verified 2026-10-09 on ubuntu-26.04 (the runner
-          # image) with the pinned 0.51.0 — which is the newest release, so there
-          # is nothing to upgrade to — against baseline v0.23.6: the run exits 0
+          # image) with 0.51.0, then the newest release (the pin is now 0.52.0,
+          # 2026-12-02), against baseline v0.23.6: the run exits 0
           # with "202 checks: 202 pass" and prints no ENOENT at all. Those paths
           # (tests/trybuild, tests/target) do not exist in the baseline tree and
           # never did (git ls-tree v0.23.6 shows no such dirs); the "opendir"
@@ -757,6 +939,8 @@ jobs:
   feature-powerset:
     name: Feature powerset
     runs-on: ubuntu-26.04
+    env:
+      CARGO_BUILD_WARNINGS: deny  # see the check job
     steps:
       - uses: actions/checkout@v7
 
@@ -769,16 +953,16 @@ jobs:
         uses: ./.github/actions/install-deps
 
       - name: Cache cargo (rust-cache)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ runner.os }}-cargo-powerset
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           # Version-pinned like the other tools in this file — a moving upstream
           # must not change what CI checks without a commit here.
-          tool: cargo-hack@0.6.45
+          tool: cargo-hack@0.6.48
 
       - name: cargo hack --feature-powerset (rustconn-core)
         run: cargo hack --package rustconn-core --feature-powerset --depth 2 check

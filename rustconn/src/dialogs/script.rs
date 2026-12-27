@@ -110,6 +110,10 @@ impl ScriptDialog {
             .title(i18n("Scripts"))
             .content_width(900)
             .content_height(640)
+            // AdwDialog warns on every allocation when it has a breakpoint and
+            // no minimum size of its own; a child's request does not count.
+            .width_request(360)
+            .height_request(294)
             .build();
 
         // The dialog is clamped to its parent by libadwaita, so 900x640 never
@@ -157,6 +161,16 @@ impl ScriptDialog {
         toolbar.set_content(Some(&split));
         dialog.set_child(Some(&toolbar));
 
+        // Below 560sp the list and the editor cannot both fit: the list becomes
+        // an overlay behind the header toggle (same as the Session Logs dialog).
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            560.0,
+            adw::LengthUnit::Sp,
+        ));
+        breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
+        dialog.add_breakpoint(breakpoint);
+
         // Sidebar: an explicit New Script button, the search field and the list.
         let new_btn = Button::builder()
             .child(
@@ -192,6 +206,7 @@ impl ScriptDialog {
         // function is used instead of hiding rows, so the list's placeholder
         // logic keeps working when nothing matches.
         let search = SearchEntry::new();
+        crate::dialogs::widgets::close_dialog_on_escape(&search);
         search.set_placeholder_text(Some(&i18n("Search")));
         search.update_property(&[gtk4::accessible::Property::Label(&i18n("Search"))]);
         {
@@ -385,7 +400,10 @@ impl ScriptDialog {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per dialog widget the signals are wired to"
+    )]
     fn connect_signals(
         dialog: &adw::Dialog,
         script_list: &ListBox,

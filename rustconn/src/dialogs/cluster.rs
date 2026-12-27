@@ -307,6 +307,7 @@ impl ClusterDialog {
         let search_entry = gtk4::SearchEntry::builder()
             .placeholder_text(i18n("Filter connections…"))
             .build();
+        crate::dialogs::widgets::close_dialog_on_escape(&search_entry);
         group.add(&search_entry);
 
         let scrolled = ScrolledWindow::builder()
@@ -667,6 +668,7 @@ impl ClusterListDialog {
         let name_label = Label::builder()
             .label(&cluster.name)
             .halign(gtk4::Align::Start)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["heading"])
             .build();
 
@@ -731,7 +733,7 @@ impl ClusterListDialog {
         let delete_button = Button::builder()
             .icon_name("user-trash-symbolic")
             .tooltip_text(i18n("Delete cluster"))
-            .css_classes(["flat", "destructive-action"])
+            .css_classes(["flat"])
             .build();
         delete_button
             .update_property(&[gtk4::accessible::Property::Label(&i18n("Delete cluster"))]);

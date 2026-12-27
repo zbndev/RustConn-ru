@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::i18n::{i18n, i18n_f, with_accel};
 use crate::session_group_window::SessionGroupWindow;
 use crate::terminal::{DetachMonitor, DetachPresentation};
+use crate::window::fullscreen_header;
 
 /// Default window width, matching a comfortable 80-column terminal plus chrome.
 const DEFAULT_WIDTH: i32 = 900;
@@ -34,7 +35,7 @@ const DEFAULT_WIDTH: i32 = 900;
 const DEFAULT_HEIGHT: i32 = 650;
 /// Smallest width a detached window may be shrunk to before the session content
 /// stops being usable.
-const MIN_WIDTH: i32 = 400;
+const MIN_WIDTH: i32 = 360;
 /// Smallest usable height for a detached window.
 const MIN_HEIGHT: i32 = 300;
 
@@ -42,7 +43,7 @@ const MIN_HEIGHT: i32 = 300;
 type SessionCallback = Rc<RefCell<Option<Box<dyn Fn(Uuid)>>>>;
 
 /// Callback asking whether closing a session now needs the user's confirmation.
-type SessionQuery = Rc<RefCell<Option<Box<dyn Fn(Uuid) -> bool>>>>;
+type SessionQuery = Rc<RefCell<Option<Box<dyn Fn(Uuid) -> Option<crate::terminal::CloseAsk>>>>>;
 
 /// Identity and labelling of the session a detached window is built for.
 pub struct DetachedWindowParams<'a> {
@@ -73,17 +74,6 @@ fn display_name<'a>(connection: &'a str, protocol: &'a str) -> &'a str {
     } else {
         connection
     }
-}
-
-/// Decides whether the header bar should be shown for a given full-screen state.
-///
-/// Pure so it can be unit-tested headlessly; the actual visibility change needs
-/// a display. Full screen hides the header bar entirely rather than going
-/// through `ToolbarView::set_reveal_top_bars(false)`, because that call would
-/// also hide the disconnect banner, which must stay visible even in full
-/// screen (issue #236).
-const fn header_visible(fullscreen: bool) -> bool {
-    !fullscreen
 }
 
 /// Whether a close request must be held for the connected-session question
@@ -171,7 +161,7 @@ impl DetachedSessionWindow {
         let window_title =
             adw::WindowTitle::new(display_name(params.title, params.protocol), params.protocol);
         let attach_button = build_attach_button();
-        let menu_button = build_menu_button();
+        let menu_button = build_menu_button(params.session_id);
 
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&window_title));
@@ -183,62 +173,39 @@ impl DetachedSessionWindow {
         let disconnect_banner = crate::toast::plain_banner(&i18n("Session disconnected"));
         disconnect_banner.set_revealed(false);
 
+        // Fullscreen hides the header bar as in the main window: a top-edge hover
+        // or F10 brings it back over the session. The banner stays, so
+        // a dropped connection is never missed (issue #236).
         let toolbar_view = adw::ToolbarView::new();
-        toolbar_view.add_top_bar(&header);
-        toolbar_view.add_top_bar(&disconnect_banner);
-        toolbar_view.set_content(Some(content));
-
-        // Mirrors the main window's fullscreen chrome (`window/fullscreen_header.rs`):
-        // react to the `fullscreened` property, not to the toggle action, so F11,
-        // a window-manager fullscreen and `present_fullscreen_on` all hide and
-        // restore the header bar identically. Applied once up front in case the
-        // window is presented already fullscreen.
-        //
-        // ponytail: this is the minimal faithful piece (hide/restore only, no
-        // top-edge hover reveal) rather than a shared helper — the main window's
-        // `State` is hard-wired to its notebook, tab bar and split view. Upgrade
-        // path: generalise `fullscreen_header::State` over an optional
-        // notebook/split view if a detached window ever needs hover reveal too.
-        header.set_visible(header_visible(window.is_fullscreen()));
-        {
-            let header = header.downgrade();
-            let session_id = params.session_id;
-            window.connect_fullscreened_notify(move |win| {
-                if let Some(header) = header.upgrade() {
-                    let fullscreen = win.is_fullscreen();
-                    tracing::debug!(session = %session_id, fullscreen, "detached window fullscreen changed");
-                    header.set_visible(header_visible(fullscreen));
-                }
-            });
-        }
+        let chrome = fullscreen_header::Chrome::new(&header, &window);
+        fullscreen_header::fill_panel(&toolbar_view, &chrome, &[&disconnect_banner], content);
+        fullscreen_header::install_detached(&window, &toolbar_view, chrome, &menu_button);
 
         let toast_overlay = adw::ToastOverlay::new();
         toast_overlay.set_child(Some(&toolbar_view));
         window.set_content(Some(&toast_overlay));
 
-        // The header is hidden in fullscreen and there is no hover reveal, so
-        // say how to get out. A toast, not a banner: it is a hint, not a state.
-        // ponytail: names F11 as shipped; a rebinding is not followed, upgrade
-        // with the shared hover-reveal helper mentioned above.
+        // The header is hidden in fullscreen, so say how to get out. A toast, not
+        // a banner: it is a hint, not a state.
         {
             let toast_overlay = toast_overlay.downgrade();
             window.connect_fullscreened_notify(move |win| {
                 if win.is_fullscreen()
                     && let Some(overlay) = toast_overlay.upgrade()
                 {
-                    overlay.add_toast(crate::toast::plain_toast(&i18n(
-                        "Press F11 to leave fullscreen",
-                    )));
+                    let hint = fullscreen_header::pointer_hint(win)
+                        // ponytail: names F11 as shipped; a rebinding is not followed.
+                        .unwrap_or_else(|| i18n("Press F11 to leave fullscreen"));
+                    overlay.add_toast(crate::toast::plain_toast(&hint));
                 }
             });
         }
 
         // Per-window wiring the main window gets in `app.rs`: the non-Latin
-        // layout accelerator fallback plus the compact chrome. `set_compact_prefs`
+        // layout accelerator fallback plus the compact chrome. `set_compact_pref`
         // already iterates every application window, so later preference changes
         // reach this window without extra code.
         crate::app::install_layout_independent_accels(&window, app);
-        crate::app::watch_window_for_compact(window.upcast_ref());
         crate::app::recompute_window_compact(window.upcast_ref());
 
         let detached = Self {
@@ -309,14 +276,16 @@ impl DetachedSessionWindow {
                 return glib::Propagation::Proceed;
             }
             // The callback is read and released before anything else runs.
-            let session_asks = would_ask
+            let session_ask = would_ask
                 .try_borrow()
                 .ok()
-                .and_then(|query| query.as_ref().map(|ask| ask(session_id)))
-                .unwrap_or(false);
-            if close_needs_confirm(attaching.get(), confirmed.get(), session_asks) {
+                .and_then(|query| query.as_ref().and_then(|ask| ask(session_id)));
+            if close_needs_confirm(attaching.get(), confirmed.get(), session_ask.is_some()) {
                 if !asking.replace(true) {
-                    let dialog = crate::terminal::connected_close_dialog(&window_title.title());
+                    let dialog = crate::terminal::close_dialog(
+                        &session_ask.unwrap_or(crate::terminal::CloseAsk::Connected),
+                        &window_title.title(),
+                    );
                     let window_weak = window.downgrade();
                     let (confirmed, asking) = (Rc::clone(&confirmed), Rc::clone(&asking));
                     dialog.connect_response(None, move |_, response| {
@@ -517,15 +486,15 @@ impl DetachedSessionWindow {
         self.would_ask
             .try_borrow()
             .ok()
-            .and_then(|query| query.as_ref().map(|ask| ask(session_id)))
-            .unwrap_or(false)
+            .and_then(|query| query.as_ref().and_then(|ask| ask(session_id)))
+            .is_some()
             && close_needs_confirm(self.attaching.get(), self.confirmed.get(), true)
     }
 
     /// Sets how the window learns whether closing its session needs confirming.
     pub fn set_close_would_ask<F>(&self, query: F)
     where
-        F: Fn(Uuid) -> bool + 'static,
+        F: Fn(Uuid) -> Option<crate::terminal::CloseAsk> + 'static,
     {
         *self.would_ask.borrow_mut() = Some(Box::new(query));
     }
@@ -584,11 +553,19 @@ fn build_attach_button() -> Button {
 /// Builds the primary menu button, so F10 opens a menu here as it does in the
 /// main window.
 ///
-/// The menu holds the application-wide entries of the main menu: Settings
-/// (`win.settings`, which this window forwards to the main window), Keyboard
-/// Shortcuts, Help, Debug Logging and About. Labels, tooltip and accessible name
-/// are the main menu's own strings.
-fn build_menu_button() -> MenuButton {
+/// The menu holds **Duplicate Tab** for the window's session, which has no tab
+/// here to right-click, and the application-wide entries of the main menu:
+/// Settings (`win.settings`, which this window forwards to the main window),
+/// Keyboard Shortcuts, Help and About. Labels, tooltip and accessible name are
+/// the main window's own strings.
+fn build_menu_button(session_id: Uuid) -> MenuButton {
+    let session_section = gio::Menu::new();
+    let duplicate = gio::MenuItem::new(Some(&i18n("Duplicate Tab")), None);
+    duplicate.set_action_and_target_value(
+        Some("win.duplicate-session"),
+        Some(&session_id.to_string().to_variant()),
+    );
+    session_section.append_item(&duplicate);
     let settings_section = gio::Menu::new();
     settings_section.append(Some(&i18n("Settings")), Some("win.settings"));
     let app_section = gio::Menu::new();
@@ -596,16 +573,17 @@ fn build_menu_button() -> MenuButton {
     app_section.append(Some(&i18n("Help")), Some("app.help"));
     app_section.append(Some(&i18n("About RustConnRu")), Some("app.about"));
     let menu = gio::Menu::new();
+    menu.append_section(None, &session_section);
     menu.append_section(None, &settings_section);
     menu.append_section(None, &app_section);
 
     let button = MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text(i18n("Menu (F10)"))
+        .tooltip_text(i18n("Main Menu (F10)"))
         .menu_model(&menu)
         .primary(true)
         .build();
-    button.update_property(&[gtk4::accessible::Property::Label(&i18n("Menu"))]);
+    button.update_property(&[gtk4::accessible::Property::Label(&i18n("Main Menu"))]);
     button
 }
 
@@ -863,7 +841,7 @@ impl DetachedWindowRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{close_needs_confirm, detached_window_title, header_visible};
+    use super::{close_needs_confirm, detached_window_title};
 
     /// Answers the question shown over `window` as a click on `response` does:
     /// the dialog closes and its `response` signal carries `response`.
@@ -919,16 +897,6 @@ mod tests {
         assert_eq!(detached_window_title("   ", "VNC"), "VNC — RustConnRu");
     }
 
-    #[test]
-    fn header_is_visible_when_not_fullscreen() {
-        assert!(header_visible(false));
-    }
-
-    #[test]
-    fn header_is_hidden_when_fullscreen() {
-        assert!(!header_visible(true));
-    }
-
     /// A connected session's window is held on a user close and asks; only the
     /// answer "Close Tab" ends the session. The move back into a tab and the
     /// application's own close never ask, and each ends the session only
@@ -971,7 +939,9 @@ mod tests {
         let ended = Rc::new(Cell::new(0));
         let wire = |window: &DetachedSessionWindow| {
             let asks = Rc::clone(&asks);
-            window.set_close_would_ask(move |_| asks.get());
+            window.set_close_would_ask(move |_| {
+                asks.get().then_some(crate::terminal::CloseAsk::Connected)
+            });
             let ended = Rc::clone(&ended);
             window.set_on_close(move |_| ended.set(ended.get() + 1));
         };

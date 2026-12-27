@@ -275,13 +275,13 @@ impl EmbeddedVncWidget {
 
                     // Fast path: use the persistent Cairo surface (zero-copy)
                     let buffer = cairo_buffer.borrow();
-                    let buf_width = buffer.width();
-                    let buf_height = buffer.height();
 
-                    if buf_width > 0
+                    // After a resize, the last frame until the new desktop is
+                    // painted whole (see `resize_keeping_content`).
+                    if buffer.has_data()
+                        && let Some((surface, buf_width, buf_height)) = buffer.shown_frame()
+                        && buf_width > 0
                         && buf_height > 0
-                        && buffer.has_data()
-                        && let Some(surface) = buffer.surface()
                     {
                         // The frame in logical pixels: the buffer at the viewer's
                         // display scale. Fit scales it into the area, Actual Size
@@ -399,7 +399,6 @@ impl EmbeddedVncWidget {
     #[cfg(feature = "vnc-embedded")]
     fn setup_input_handlers(&self) {
         use glib::translate::IntoGlib;
-        use rustconn_core::vnc_client::VncClientCommand;
 
         // Keyboard input handler
         let key_controller = EventControllerKey::new();
@@ -423,6 +422,11 @@ impl EmbeddedVncWidget {
                         pressed: true,
                     });
                 }
+                // In keyboard passthrough the key is the remote desktop's alone:
+                // Tab and the arrows must not move widget focus here as well.
+                if crate::app::passthrough_active() {
+                    return gdk::glib::Propagation::Stop;
+                }
             }
 
             gdk::glib::Propagation::Proceed
@@ -434,7 +438,6 @@ impl EmbeddedVncWidget {
         let command_sender = self.command_sender.clone();
 
         key_controller.connect_key_released(move |_controller, keyval, _keycode, _modifier| {
-            use glib::translate::IntoGlib;
             let current_state = *state.borrow();
             let embedded = *is_embedded.borrow();
             let view_only = config.borrow().as_ref().is_some_and(|c| c.view_only);
@@ -455,6 +458,9 @@ impl EmbeddedVncWidget {
 
         // Track current button state for motion events
         let button_state = Rc::new(RefCell::new(0u8));
+        // Latest pointer position sent to the server, where a cancelled press
+        // is released.
+        let last_pos = Rc::new(std::cell::Cell::new((0u16, 0u16)));
 
         // Mouse motion handler
         let motion_controller = EventControllerMotion::new();
@@ -463,6 +469,7 @@ impl EmbeddedVncWidget {
         let config = self.config.clone();
         let command_sender = self.command_sender.clone();
         let button_state_motion = button_state.clone();
+        let last_pos_motion = last_pos.clone();
         let width_motion = self.width.clone();
         let height_motion = self.height.clone();
         let vnc_width_motion = self.vnc_width.clone();
@@ -495,6 +502,7 @@ impl EmbeddedVncWidget {
                 let vnc_x = crate::utils::coord_to_u16(vnc_x);
                 let vnc_y = crate::utils::coord_to_u16(vnc_y);
                 let buttons = *button_state_motion.borrow();
+                last_pos_motion.set((vnc_x, vnc_y));
 
                 if let Some(ref sender) = *command_sender.borrow() {
                     // Use try_send to avoid blocking GTK main thread
@@ -517,6 +525,7 @@ impl EmbeddedVncWidget {
         let config = self.config.clone();
         let command_sender = self.command_sender.clone();
         let button_state_press = button_state.clone();
+        let last_pos_press = last_pos.clone();
         let width_press = self.width.clone();
         let height_press = self.height.clone();
         let vnc_width_press = self.vnc_width.clone();
@@ -561,6 +570,7 @@ impl EmbeddedVncWidget {
                 let vnc_x = crate::utils::coord_to_u16(vnc_x);
                 let vnc_y = crate::utils::coord_to_u16(vnc_y);
 
+                last_pos_press.set((vnc_x, vnc_y));
                 // Convert GTK button to VNC button mask and update state
                 let button_bit = gtk_button_to_vnc_mask(button);
                 let buttons = *button_state_press.borrow() | button_bit;
@@ -581,7 +591,8 @@ impl EmbeddedVncWidget {
         let is_embedded = self.is_embedded.clone();
         let config = self.config.clone();
         let command_sender = self.command_sender.clone();
-        let button_state_release = button_state;
+        let button_state_release = button_state.clone();
+        let last_pos_release = last_pos.clone();
         let width_release = self.width.clone();
         let height_release = self.height.clone();
         let vnc_width_release = self.vnc_width.clone();
@@ -619,6 +630,7 @@ impl EmbeddedVncWidget {
                 let vnc_x = crate::utils::coord_to_u16(vnc_x);
                 let vnc_y = crate::utils::coord_to_u16(vnc_y);
 
+                last_pos_release.set((vnc_x, vnc_y));
                 // Clear the button bit from state
                 let button_bit = gtk_button_to_vnc_mask(button);
                 let buttons = *button_state_release.borrow() & !button_bit;
@@ -634,6 +646,33 @@ impl EmbeddedVncWidget {
                 }
             }
         });
+
+        // GTK ends a press with `cancel` or `unpaired-release` instead of
+        // `released` in some cases; a forwarded press with no release would leave
+        // the button down on the server (issue #607 for RDP). Release what was
+        // forwarded, even when View Only was turned on meanwhile.
+        {
+            let release = {
+                let command_sender = self.command_sender.clone();
+                let button_state = button_state.clone();
+                let last_pos = last_pos.clone();
+                move |only: Option<u32>| {
+                    let Some(buttons) = buttons_after_release(*button_state.borrow(), only) else {
+                        return;
+                    };
+                    *button_state.borrow_mut() = buttons;
+                    let (x, y) = last_pos.get();
+                    if let Some(ref sender) = *command_sender.borrow() {
+                        let _ = sender.try_send(VncClientCommand::PointerEvent { x, y, buttons });
+                    }
+                }
+            };
+            let on_cancel = release.clone();
+            click_controller.connect_cancel(move |_, _| on_cancel(None));
+            click_controller.connect_unpaired_release(move |_, _, _, button, _| {
+                release(Some(button));
+            });
+        }
 
         self.drawing_area.add_controller(click_controller);
     }
@@ -652,9 +691,8 @@ impl EmbeddedVncWidget {
     #[cfg(feature = "vnc-embedded")]
     fn setup_resize_handler(&self) {
         use rustconn_core::display_geometry::{
-            RESIZE_HYSTERESIS_CSS_PX, resize_exceeds_hysteresis,
+            RESIZE_HYSTERESIS_CSS_PX, WindowJump, resize_exceeds_hysteresis,
         };
-        use rustconn_core::vnc_client::VncClientCommand;
 
         let width = self.width.clone();
         let height = self.height.clone();
@@ -667,11 +705,19 @@ impl EmbeddedVncWidget {
         let last_requested = self.last_requested_size.clone();
         let resize_timer = self.resize_timer.clone();
         let viewport = self.viewport.clone();
+        let window_jump = std::cell::RefCell::new(WindowJump::default());
 
         self.drawing_area
             .connect_resize(move |area, new_width, new_height| {
-                *width.borrow_mut() = new_width.unsigned_abs();
-                *height.borrow_mut() = new_height.unsigned_abs();
+                let area_size = (new_width.unsigned_abs(), new_height.unsigned_abs());
+                *width.borrow_mut() = area_size.0;
+                *height.borrow_mut() = area_size.1;
+                // Fullscreen or maximize, and back: one step, so the request goes
+                // out now; leaving, for the size from before (see `WindowJump`).
+                let jump = window_jump
+                    .borrow_mut()
+                    .on_resize(crate::utils::window_mode(area), area_size);
+                let target = jump.unwrap_or(area_size);
 
                 if !*is_embedded.borrow() || *state.borrow() != VncConnectionState::Connected {
                     return;
@@ -695,58 +741,63 @@ impl EmbeddedVncWidget {
                 let vnc_height = vnc_height.clone();
                 let last_requested = last_requested.clone();
                 let timer = resize_timer.clone();
-                let source_id = glib::timeout_add_local_once(
-                    std::time::Duration::from_millis(500),
-                    move || {
-                        timer.borrow_mut().take();
-                        if *state.borrow() != VncConnectionState::Connected
-                            || viewport.scaling() == FrameScaling::ActualSize
-                        {
-                            return;
-                        }
-                        let Some((scale, wanted)) = config.borrow().as_ref().and_then(|c| {
-                            super::wanted_desktop_size(&area, c, false)
-                                .map(|size| (super::viewer_scale(&area, c), size))
-                        }) else {
-                            return;
-                        };
-                        let wanted = (u32::from(wanted.0), u32::from(wanted.1));
-                        let last = last_requested.get();
-                        // The dead zone is in logical pixels; the sizes are in
-                        // desktop pixels.
-                        #[expect(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "a small positive threshold"
-                        )]
-                        let threshold = (f64::from(RESIZE_HYSTERESIS_CSS_PX) * scale)
-                            .ceil()
-                            .max(1.0) as u32;
-                        let first = last == (0, 0);
-                        if !first && !resize_exceeds_hysteresis(last, wanted, threshold) {
-                            return;
-                        }
-                        if wanted == (*vnc_width.borrow(), *vnc_height.borrow()) {
-                            last_requested.set(wanted);
-                            return;
-                        }
+                let request = move || {
+                    timer.borrow_mut().take();
+                    if *state.borrow() != VncConnectionState::Connected
+                        || viewport.scaling() == FrameScaling::ActualSize
+                    {
+                        return;
+                    }
+                    let Some((scale, wanted)) = config.borrow().as_ref().and_then(|c| {
+                        super::wanted_desktop_size_at(&area, c, false, target)
+                            .map(|size| (super::viewer_scale(&area, c), size))
+                    }) else {
+                        return;
+                    };
+                    let wanted = (u32::from(wanted.0), u32::from(wanted.1));
+                    let last = last_requested.get();
+                    // The dead zone is in logical pixels; the sizes are in
+                    // desktop pixels.
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a small positive threshold"
+                    )]
+                    let threshold = (f64::from(RESIZE_HYSTERESIS_CSS_PX) * scale)
+                        .ceil()
+                        .max(1.0) as u32;
+                    let first = last == (0, 0);
+                    if !first && !resize_exceeds_hysteresis(last, wanted, threshold) {
+                        return;
+                    }
+                    if wanted == (*vnc_width.borrow(), *vnc_height.borrow()) {
                         last_requested.set(wanted);
-                        if let Some(ref sender) = *command_sender.borrow() {
-                            // Use try_send to avoid blocking GTK main thread
-                            let _ = sender.try_send(VncClientCommand::SetDesktopSize {
-                                width: crate::utils::dimension_to_u16(wanted.0),
-                                height: crate::utils::dimension_to_u16(wanted.1),
-                            });
-                            tracing::debug!(
-                                "[VNC] Requesting desktop size {}x{} (scale {:.2})",
-                                wanted.0,
-                                wanted.1,
-                                scale
-                            );
-                        }
-                    },
-                );
-                *resize_timer.borrow_mut() = Some(source_id);
+                        return;
+                    }
+                    last_requested.set(wanted);
+                    if let Some(ref sender) = *command_sender.borrow() {
+                        // Use try_send to avoid blocking GTK main thread
+                        let _ = sender.try_send(VncClientCommand::SetDesktopSize {
+                            width: crate::utils::dimension_to_u16(wanted.0),
+                            height: crate::utils::dimension_to_u16(wanted.1),
+                        });
+                        tracing::debug!(
+                            "[VNC] Requesting desktop size {}x{} (scale {:.2})",
+                            wanted.0,
+                            wanted.1,
+                            scale
+                        );
+                    }
+                };
+                if jump.is_some() {
+                    request();
+                } else {
+                    let source_id = glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(500),
+                        request,
+                    );
+                    *resize_timer.borrow_mut() = Some(source_id);
+                }
             });
     }
 
@@ -784,7 +835,6 @@ impl EmbeddedVncWidget {
             let command_sender = self.command_sender.clone();
             let last_requested = self.last_requested_size.clone();
             Rc::new(move || {
-                use rustconn_core::vnc_client::VncClientCommand;
                 if *state.borrow() != VncConnectionState::Connected {
                     return;
                 }
@@ -828,7 +878,6 @@ impl EmbeddedVncWidget {
         // A touch that did not pan at Actual Size is a tap: click where it landed.
         #[cfg(feature = "vnc-embedded")]
         {
-            use rustconn_core::vnc_client::VncClientCommand;
             let state = self.state.clone();
             let is_embedded = self.is_embedded.clone();
             let config = self.config.clone();
@@ -1142,9 +1191,38 @@ pub const fn gtk_button_to_vnc_mask(gtk_button: u32) -> u8 {
     }
 }
 
+/// Button mask to send when GTK cancels a press (`only` is `None`) or reports
+/// an unpaired release of `only`, given the mask of forwarded buttons still
+/// down. `None` means nothing was forwarded for it, so nothing is sent.
+#[must_use]
+pub const fn buttons_after_release(held: u8, only: Option<u32>) -> Option<u8> {
+    let released = match only {
+        Some(button) => gtk_button_to_vnc_mask(button),
+        None => held,
+    };
+    if held & released == 0 {
+        None
+    } else {
+        Some(held & !released)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_releases_only_forwarded_buttons() {
+        assert_eq!(buttons_after_release(0, None), None);
+        assert_eq!(buttons_after_release(0x05, None), Some(0));
+        // Unpaired release of a button that was never forwarded sends nothing.
+        assert_eq!(buttons_after_release(0x01, Some(3)), None);
+        assert_eq!(buttons_after_release(0x01, Some(8)), None);
+        assert_eq!(buttons_after_release(0, Some(1)), None);
+        // Releasing one keeps the others held.
+        assert_eq!(buttons_after_release(0x05, Some(1)), Some(0x04));
+        assert_eq!(buttons_after_release(0x07, Some(2)), Some(0x05));
+    }
 
     /// The formula `transform_widget_to_vnc` used before Actual Size existed,
     /// kept as the reference the shared placement must keep matching in Fit.

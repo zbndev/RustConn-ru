@@ -3641,6 +3641,150 @@ fn asbru_passwords_without_a_secret_backend_fall_back_to_prompt() {
     assert_eq!(json["password_source"], "Prompt", "{json}");
 }
 
+/// An Ásbrú-CM connection carrying a saved password, `name` at `ip`, in the
+/// group `Prod` when `in_prod`.
+#[cfg(feature = "secret-management")]
+fn asbru_with_password(name: &str, ip: &str, in_prod: bool) -> String {
+    let group = if in_prod {
+        "aaaaaaaa-0000-0000-0000-000000000001:\n  _is_group: 1\n  name: \"Prod\"\n  \
+         children: {}\n"
+    } else {
+        ""
+    };
+    let parent = if in_prod {
+        "  parent: \"aaaaaaaa-0000-0000-0000-000000000001\"\n"
+    } else {
+        ""
+    };
+    format!(
+        "{group}0f1d2c3b-aaaa-bbbb-cccc-000000000001:\n  _is_group: 0\n  name: \"{name}\"\n  \
+         ip: \"{ip}\"\n  user: \"root\"\n  \
+         pass: \"53616c7465645f5f4e61bc00000000003a94b6ce27c57a2a\"\n  method: \"SSH\"\n{parent}"
+    )
+}
+
+/// The saved connections of `config_dir`, read directly.
+#[cfg(feature = "secret-management")]
+fn saved_connections(config_dir: &std::path::Path) -> Vec<rustconn_core::models::Connection> {
+    rustconn_core::config::ConfigManager::with_config_dir(config_dir.to_path_buf())
+        .load_connections()
+        .expect("load connections")
+}
+
+/// A re-imported `db` whose host changed is a new connection, but on a flat
+/// backend (the encrypted file here; the keyring when the group matches) it
+/// keys like the saved `db`. Its password must not replace the saved one: it
+/// asks instead, and the warning names both.
+#[cfg(feature = "secret-management")]
+#[test]
+fn import_keeps_the_saved_password_of_a_connection_with_the_same_vault_key() {
+    let temp = TempDir::new().expect("temp dir");
+    let dir = temp.path();
+    let added = run_cli_with_stdin(
+        &[
+            "add",
+            "--name",
+            "db",
+            "--host",
+            "10.0.0.1",
+            "--user",
+            "alice",
+            "--password-stdin",
+        ],
+        dir,
+        "old-secret\n",
+    );
+    assert!(added.status.success(), "{}", stderr_str(&added));
+    let file = dir.join("asbru.yml");
+    std::fs::write(&file, asbru_with_password("db", "10.0.0.2", false)).expect("write asbru");
+    let path = file.to_string_lossy().into_owned();
+    let imported = run_cli(&["import", "--format", "asbru", &path], Some(dir));
+    assert!(imported.status.success(), "{}", stderr_str(&imported));
+    let stderr = stderr_str(&imported);
+    assert!(
+        stderr.contains("'db' (10.0.0.2) was not stored") && stderr.contains("'db' (10.0.0.1)"),
+        "{stderr}"
+    );
+    let connections = saved_connections(dir);
+    let new = connections
+        .iter()
+        .find(|c| c.host == "10.0.0.2")
+        .expect("the imported connection is added");
+    assert_eq!(
+        new.password_source,
+        rustconn_core::models::PasswordSource::Prompt
+    );
+    // The saved credential is still alice's, not the imported root's.
+    let get = run_cli(&["secret", "get", "db"], Some(dir));
+    assert!(get.status.success(), "{}", stderr_str(&get));
+    assert!(
+        stdout_str(&get).contains("Username:   alice"),
+        "{}",
+        stdout_str(&get)
+    );
+}
+
+/// An imported connection goes into a saved group whose passwords live in a
+/// backend profile. Its password goes there or nowhere: this profile is one
+/// rustconn-cli cannot open, so the connection asks, rather than having its
+/// password stored in the default backend, where a connect never looks.
+#[cfg(feature = "secret-management")]
+#[test]
+fn import_stores_a_password_in_the_groups_backend_profile_or_not_at_all() {
+    use rustconn_core::config::{ConfigManager, SecretBackendProfile, SecretBackendType};
+    use rustconn_core::models::{ConnectionGroup, PasswordSource};
+
+    let temp = TempDir::new().expect("temp dir");
+    let dir = temp.path();
+    let manager = ConfigManager::with_config_dir(dir.to_path_buf());
+    let mut settings = manager.load_settings().expect("load settings");
+    settings.secrets.preferred_backend = SecretBackendType::EncryptedFile;
+    let profile = SecretBackendProfile::new(
+        "Work".to_string(),
+        SecretBackendType::Bitwarden,
+        &isolated_data_dir(dir),
+    );
+    let profile_id = profile.id;
+    settings.secrets.backend_profiles.push(profile);
+    manager.save_settings(&settings).expect("save settings");
+    let mut prod = ConnectionGroup::new("Prod".to_string());
+    prod.secret_backend = Some(profile_id);
+    manager.save_groups(&[prod.clone()]).expect("save groups");
+
+    let file = dir.join("asbru.yml");
+    std::fs::write(&file, asbru_with_password("db", "10.0.0.2", true)).expect("write asbru");
+    let path = file.to_string_lossy().into_owned();
+    let imported = run_cli(&["import", "--format", "asbru", &path], Some(dir));
+    assert!(imported.status.success(), "{}", stderr_str(&imported));
+    assert!(
+        stderr_str(&imported).contains("rustconn-cli cannot open"),
+        "{}",
+        stderr_str(&imported)
+    );
+    let connections = saved_connections(dir);
+    let new = connections.iter().find(|c| c.name == "db").expect("added");
+    assert_eq!(new.group_id, Some(prod.id), "joins the saved group");
+    assert_eq!(new.password_source, PasswordSource::Prompt);
+}
+
+/// On macOS `secret status` reports the system Keychain as the keyring and
+/// calls it available. The probe opens no Keychain item, so this is safe
+/// without the login Keychain; the configured backend is still switched to
+/// the encrypted file by `cli_command`.
+#[cfg(all(feature = "secret-management", target_os = "macos"))]
+#[test]
+fn secret_status_reports_the_keychain_on_macos() {
+    let temp = TempDir::new().expect("temp dir");
+    let output = run_cli(&["secret", "status"], Some(temp.path()));
+    assert!(output.status.success(), "{}", stderr_str(&output));
+    let stdout = stdout_str(&output);
+    assert!(
+        stdout.contains("Keyring (Keychain):   Available ✓"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("libsecret"), "{stdout}");
+}
+
 #[test]
 fn detailed_exit_codes_separate_not_found_and_refused_without_changing_the_defaults() {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -3797,5 +3941,256 @@ fn a_dash_leading_host_is_refused_by_run_command_and_run_script() {
         let mut detailed = vec!["--detailed-exit-codes"];
         detailed.extend(run);
         assert_eq!(code(&detailed), Some(4), "{name}");
+    }
+}
+
+/// Production guardrail of `run-script`: without `--yes` and without a
+/// terminal the run is refused before anything starts, for a connection
+/// marked Production, for one whose group is, and for a custom label that is
+/// an alias of Production (`prod`).
+#[test]
+fn run_script_on_a_production_host_without_yes_or_terminal_is_refused() {
+    use rustconn_core::config::ConfigManager;
+    use rustconn_core::models::{Connection, ConnectionGroup, Environment};
+
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let dir = temp_dir.path();
+    let mut own = Connection::new_ssh("own".to_string(), "192.0.2.5".to_string(), 22);
+    own.environment = Environment::Production;
+    let mut alias = Connection::new_ssh("alias".to_string(), "192.0.2.6".to_string(), 22);
+    alias.environment = Environment::from_label("prod");
+    let mut group = ConnectionGroup::new("prodgroup".to_string());
+    group.environment = Environment::Production;
+    let mut inherited = Connection::new_ssh("inherited".to_string(), "192.0.2.7".to_string(), 22);
+    inherited.group_id = Some(group.id);
+    let manager = ConfigManager::with_config_dir(dir.to_path_buf());
+    manager
+        .save_connections(&[own, alias, inherited])
+        .expect("save connections");
+    manager.save_groups(&[group]).expect("save groups");
+    let script = dir.join("s.sh");
+    std::fs::write(&script, "true\n").expect("write script");
+    let script = script.to_string_lossy().to_string();
+
+    for name in ["own", "alias", "inherited"] {
+        let out = run_cli(&["run-script", script.as_str(), "--on", name], Some(dir));
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", stderr_str(&out));
+        let err = stderr_str(&out);
+        assert!(err.contains(&format!("PRODUCTION hosts: {name}")), "{err}");
+        assert!(
+            err.contains("Refusing to run without confirmation"),
+            "{err}"
+        );
+    }
+}
+
+// ============================================================================
+// App Lock
+// ============================================================================
+
+/// The CLI without a controlling terminal, as under cron or a service: the App
+/// Lock prompt then has nowhere to go. `setsid` gives it a session of its own,
+/// so the test cannot stop at a prompt in the developer's terminal.
+#[cfg(target_os = "linux")]
+fn run_cli_without_terminal(args: &[&str], config_dir: &std::path::Path) -> Output {
+    let cli = cli_command(args, config_dir);
+    let mut cmd = Command::new("setsid");
+    cmd.arg(cli.get_program()).args(cli.get_args());
+    for (key, value) in cli.get_envs() {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the CLI with setsid")
+}
+
+/// `main` runs a command only after the App Lock guard let it through: with no
+/// terminal to ask on, a command that reads data is refused and shows nothing,
+/// and what reads no data still runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn app_lock_refuses_a_command_without_a_terminal_before_it_reads_anything() {
+    use rustconn_core::config::ConfigManager;
+    use rustconn_core::models::Connection;
+    use secrecy::SecretString;
+
+    let temp = TempDir::new().expect("temp dir");
+    let dir = temp.path();
+    let manager = ConfigManager::with_config_dir(dir.to_path_buf());
+    let hidden = Connection::new_ssh("hidden-conn".into(), "hidden.example.com".into(), 22);
+    manager.save_connections(&[hidden]).expect("save");
+    assert!(stdout_str(&run_cli(&["list"], Some(dir))).contains("hidden-conn"));
+
+    manager
+        .set_app_lock(&SecretString::from("rightpass".to_string()), 0, true, false)
+        .expect("set the lock");
+
+    let out = run_cli_without_terminal(&["list"], dir);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_str(&out));
+    assert!(!stdout_str(&out).contains("hidden-conn"));
+    assert!(
+        stderr_str(&out).contains("RustConnRu is locked"),
+        "{}",
+        stderr_str(&out)
+    );
+    let out = run_cli_without_terminal(&["--detailed-exit-codes", "show", "hidden-conn"], dir);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr_str(&out));
+    assert!(!stdout_str(&out).contains("hidden.example.com"));
+
+    for free in [
+        &["--help"][..],
+        &["--version"],
+        &["completions", "bash"],
+        &["man-page"],
+    ] {
+        let out = run_cli_without_terminal(free, dir);
+        assert!(out.status.success(), "{free:?}: {}", stderr_str(&out));
+    }
+}
+
+/// `import --update` updates the saved connection that is the same one, prints each
+/// change, and leaves one alone that has only the name in common, as a server whose
+/// address changed does. Without the flag the same file changes nothing.
+#[test]
+fn import_update_changes_only_the_same_connection_and_says_what() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let config_dir = temp_dir.path().join("config");
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    let file = temp_dir.path().join("config-ssh");
+    let import = |flags: &[&str]| {
+        let path = file.to_str().expect("utf8");
+        let args = [&["import", "-f", "ssh-config", path][..], flags].concat();
+        let output = run_cli(&args, Some(config_dir.as_path()));
+        assert!(output.status.success(), "stderr: {}", stderr_str(&output));
+        stdout_str(&output)
+    };
+    let manager = rustconn_core::config::ConfigManager::with_config_dir(config_dir.clone());
+    let load = |name: &str| {
+        let mut all = manager.load_connections().expect("load");
+        all.retain(|c| c.name == name);
+        all
+    };
+
+    let moved = "Host moved\n  HostName 10.0.0.8\n  User root\n";
+    std::fs::write(
+        &file,
+        format!("Host web\n  HostName 10.0.0.1\n  User root\n\n{moved}"),
+    )
+    .expect("write");
+    import(&[]);
+    let mut saved = manager.load_connections().expect("load");
+    for conn in &mut saved {
+        conn.description = Some("mine".into());
+    }
+    manager.save_connections(&saved).expect("save");
+    let web = load("web").remove(0);
+
+    std::fs::write(
+        &file,
+        format!(
+            "Host web\n  HostName 10.0.0.1\n  User root\n  ForwardAgent yes\n  ProxyJump db\n\n\
+             Host db\n  HostName 10.0.0.3\n\n{}",
+            moved.replace("10.0.0.8", "10.0.0.9")
+        ),
+    )
+    .expect("write");
+
+    let plain = import(&["--dry-run"]);
+    assert!(!plain.contains("update"), "{plain}");
+    let dry = import(&["--update", "--dry-run"]);
+    assert!(dry.contains("- web (ssh://10.0.0.1:22): update"), "{dry}");
+    assert!(dry.contains("agent_forwarding: false → true"), "{dry}");
+    assert!(
+        dry.contains("- moved (ssh://10.0.0.8:22): not updated from 'moved' (ssh://10.0.0.9:22)"),
+        "{dry}"
+    );
+    assert_eq!(manager.load_connections().expect("load"), saved);
+
+    let done = import(&["--update"]);
+    assert!(done.contains("agent_forwarding: false → true"), "{done}");
+    assert!(done.contains("Saved connections updated: 1"), "{done}");
+    let updated = load("web");
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].id, web.id);
+    assert_eq!(updated[0].description.as_deref(), Some("mine"));
+    assert_eq!(updated[0].jump_host_id(), Some(load("db")[0].id));
+    assert_ne!(updated[0].protocol_config, web.protocol_config);
+    let own = saved.iter().find(|c| c.name == "moved").expect("moved");
+    assert!(load("moved").contains(own), "the saved one is untouched");
+
+    let again = import(&["--update"]);
+    assert!(again.contains("already up to date"), "{again}");
+    assert!(again.contains("Saved connections updated: 0"), "{again}");
+
+    // The copy of the first update stays, and a later update says so.
+    assert!(
+        done.contains("Copy of the connections before the update:"),
+        "{done}"
+    );
+    let backup = config_dir.join("connections.toml.pre-import-update.bak");
+    let first_copy = std::fs::read(&backup).expect("copy of the first update");
+    std::fs::write(
+        &file,
+        "Host web\n  HostName 10.0.0.1\n  User root\n  ForwardX11 yes\n",
+    )
+    .expect("write");
+    let later = import(&["--update"]);
+    assert!(later.contains("Saved connections updated: 1"), "{later}");
+    assert!(later.contains("Kept the older copy"), "{later}");
+    assert_eq!(std::fs::read(&backup).expect("copy"), first_copy);
+}
+
+/// The list of changes never prints a password that stands in the client arguments,
+/// in one part or two, with or without `--dry-run`.
+#[test]
+fn import_update_hides_passwords_in_arguments() {
+    use rustconn_core::config::ConfigManager;
+    use rustconn_core::models::{Connection, ProtocolConfig};
+
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let config_dir = temp_dir.path().join("config");
+    let manager = ConfigManager::with_config_dir(config_dir.clone());
+    let file = temp_dir.path().join("backup.rcn");
+    let path = file.to_str().expect("utf8");
+    let run = |args: &[&str]| {
+        let output = run_cli(args, Some(config_dir.as_path()));
+        assert!(output.status.success(), "stderr: {}", stderr_str(&output));
+        format!("{}{}", stdout_str(&output), stderr_str(&output))
+    };
+    let save = |secret: &str| {
+        let mut conns = Vec::new();
+        for (name, args) in [
+            ("one", vec![format!("/p:{secret}")]),
+            ("two", vec!["--password".to_owned(), secret.to_owned()]),
+        ] {
+            let config = rustconn_core::models::RdpConfig {
+                custom_args: [args, vec![format!("/log-level:{}", secret.len())]].concat(),
+                ..Default::default()
+            };
+            let host = format!("{name}.example.com");
+            conns.push(Connection::new(
+                name.to_owned(),
+                host,
+                3389,
+                ProtocolConfig::Rdp(config),
+            ));
+        }
+        manager.save_connections(&conns).expect("save");
+    };
+    save("new-secret");
+    run(&["export", "-f", "native", "-o", path]);
+    for (old, flags, shown) in [
+        ("old-secret", &["--dry-run"][..], "changed, value hidden"),
+        ("old-secret", &[], "changed, value hidden"),
+        ("older-secret", &[], "/log-level:12"),
+    ] {
+        save(old);
+        let out = run(&[&["import", "-f", "native", "--update", path][..], flags].concat());
+        assert_eq!(out.matches("custom_args").count(), 2, "{out}");
+        assert!(out.contains(shown), "{out}");
+        assert!(!out.contains("secret"), "{out}");
     }
 }

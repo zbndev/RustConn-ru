@@ -11,6 +11,7 @@ mod keybindings_tab;
 mod logging_tab;
 mod monitoring_tab;
 mod network_tab;
+mod search_hints;
 pub mod secrets_tab;
 mod ssh_agent_tab;
 mod terminal_tab;
@@ -145,8 +146,6 @@ pub struct SettingsDialog {
     sidebar_drag_resize: adw::SwitchRow,
     // Compact interface toggle
     compact_ui: adw::SwitchRow,
-    // Automatic compact interface on small windows
-    compact_auto: adw::SwitchRow,
     reveal_toolbar_on_hover: adw::SwitchRow,
     session_toolbar_handle_position: adw::ComboRow,
     // Send terminal control shortcuts to the session toggle (focus-based suspend)
@@ -190,10 +189,10 @@ pub struct SettingsDialog {
     ssh_agent_status_label: Label,
     ssh_agent_socket_label: Label,
     ssh_agent_start_button: Button,
-    ssh_agent_keys_list: gtk4::ListBox,
+    ssh_agent_keys_list: KeyRowList,
     ssh_agent_add_key_button: Button,
     ssh_agent_refresh_button: Button,
-    ssh_agent_available_keys_list: gtk4::ListBox,
+    ssh_agent_available_keys_list: KeyRowList,
     ssh_agent_custom_socket_entry: adw::EntryRow,
     ssh_agent_manager: Rc<RefCell<SshAgentManager>>,
     // Monitoring settings
@@ -201,9 +200,10 @@ pub struct SettingsDialog {
     // Keybinding settings
     keybindings_overrides: Rc<RefCell<rustconn_core::config::keybindings::KeybindingSettings>>,
     keybindings_accel_labels: keybindings_tab::AccelLabels,
+    keybindings_keep_row: adw::SwitchRow,
     keybindings_page: adw::PreferencesPage,
     // Global highlight rules
-    highlight_rules_list: gtk4::ListBox,
+    highlight_rules_list: HighlightRulesList,
     highlight_rules: Rc<RefCell<Vec<rustconn_core::models::HighlightRule>>>,
     highlight_builtin_row: adw::SwitchRow,
     // Global network settings (outermost bastion tier)
@@ -316,7 +316,6 @@ impl SettingsDialog {
             sidebar_width_row,
             sidebar_drag_resize,
             compact_ui,
-            compact_auto,
             terminal_passthrough_ctrl,
             keyboard_passthrough,
             remote_desktop_auto_capture_shortcuts,
@@ -356,8 +355,12 @@ impl SettingsDialog {
         let clients_page = create_clients_page();
         mark("clients_page");
 
-        let (keybindings_page, keybindings_overrides, keybindings_accel_labels) =
-            create_keybindings_page();
+        let (
+            keybindings_page,
+            keybindings_overrides,
+            keybindings_accel_labels,
+            keybindings_keep_row,
+        ) = create_keybindings_page();
         mark("keybindings_page");
 
         let monitoring_widgets = MonitoringPageWidgets::new();
@@ -450,19 +453,11 @@ impl SettingsDialog {
             .build();
         hl_group.add(&highlight_builtin_row);
 
-        // The group's own list holds the switch row above; this is a second
-        // boxed list, so it needs the gap libadwaita puts between groups or
-        // the two read as one list with a seam.
-        let highlight_rules_list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .margin_top(12)
-            .build();
-        highlight_rules_list.set_placeholder(Some(&crate::utils::empty_list_placeholder(&i18n(
-            "No highlight rules",
-        ))));
-        hl_group.add(&highlight_rules_list);
+        // The rules live in their own group below, so libadwaita spaces the
+        // two boxed lists apart (no manual margin) and rows use group.add/remove.
         terminal_page.add(&hl_group);
+        let highlight_rules_list = HighlightRulesList::new();
+        terminal_page.add(highlight_rules_list.group());
 
         let highlight_rules: Rc<RefCell<Vec<rustconn_core::models::HighlightRule>>> =
             Rc::new(RefCell::new(Vec::new()));
@@ -477,7 +472,7 @@ impl SettingsDialog {
                 rules_clone.borrow_mut().push(new_rule.clone());
 
                 let row = build_highlight_rule_row(&new_rule, &list_clone, &rules_clone);
-                list_clone.append(&row);
+                list_clone.add(&row);
                 row.set_expanded(true);
             });
         }
@@ -485,7 +480,11 @@ impl SettingsDialog {
         // 2. UI page already has UI groups; add keybinding groups
         move_groups(&keybindings_page, &ui_page);
 
-        // 3. Secrets page already has secrets groups; add SSH agent groups
+        // 3. Secrets page already has secrets groups; add App Lock and SSH agent
+        // groups. App Lock saves itself, so it has no part in the save below.
+        secrets_widgets
+            .page
+            .add(&crate::dialogs::app_lock::settings_group());
         move_groups(&ssh_agent_page, &secrets_widgets.page);
 
         // 4. Connection page — network defaults, then clients
@@ -668,9 +667,13 @@ impl SettingsDialog {
                                 // reflects the restored config.toml (including
                                 // global_variables). Without this, closing the dialog
                                 // would overwrite the restored file with stale data.
+                                let mut asks_for_password = false;
                                 match mgr.load_settings() {
                                     Ok(restored) => {
                                         *settings_for_restore_inner.borrow_mut() = restored;
+                                    }
+                                    Err(rustconn_core::error::ConfigError::Locked(_)) => {
+                                        asks_for_password = true;
                                     }
                                     Err(e) => {
                                         tracing::warn!(
@@ -694,12 +697,21 @@ impl SettingsDialog {
                                 // "Restart required" is persistent state, not a
                                 // transient result — a toast would vanish before
                                 // the user reads it (GNOME HIG: toast vs dialog).
+                                let count = count.to_string();
+                                let body = if asks_for_password {
+                                    crate::i18n::i18n_f(
+                                        "Restored {} files. They are encrypted: restart RustConnRu and enter the App Lock password that was set when the backup was made.",
+                                        &[&count],
+                                    )
+                                } else {
+                                    crate::i18n::i18n_f(
+                                        "Restored {} files. Restart RustConnRu to apply the restored settings.",
+                                        &[&count],
+                                    )
+                                };
                                 let done = adw::AlertDialog::new(
                                     Some(&crate::i18n::i18n("Settings Restored")),
-                                    Some(&crate::i18n::i18n_f(
-                                        "Restored {} files. Restart RustConn to apply the restored settings.",
-                                        &[&count.to_string()],
-                                    )),
+                                    Some(&body),
                                 );
                                 done.add_response("later", &crate::i18n::i18n("Restart Later"));
                                 done.add_response("quit", &crate::i18n::i18n("Quit Now"));
@@ -799,7 +811,6 @@ impl SettingsDialog {
             sidebar_width_row,
             sidebar_drag_resize,
             compact_ui,
-            compact_auto,
             terminal_passthrough_ctrl,
             keyboard_passthrough,
             remote_desktop_auto_capture_shortcuts,
@@ -832,6 +843,7 @@ impl SettingsDialog {
             monitoring_widgets,
             keybindings_overrides,
             keybindings_accel_labels,
+            keybindings_keep_row,
             keybindings_page,
             highlight_rules_list,
             highlight_rules,
@@ -1050,6 +1062,23 @@ impl SettingsDialog {
                     }
                 });
                 dialog.present(Some(button));
+            });
+    }
+
+    /// Wires the Sidebar width row's "Fit to Content" button to `measure`,
+    /// which returns the width the visible names need (`None` when there is
+    /// nothing to measure). The result goes into the spin row only; it is saved
+    /// with the dialog like any width typed there.
+    pub fn connect_sidebar_fit(&self, measure: impl Fn() -> Option<i32> + 'static) {
+        let row = self.sidebar_width_row.clone();
+        self.window_title_rows
+            .sidebar_fit_button
+            .connect_clicked(move |_| {
+                if let Some(width) = measure() {
+                    row.set_value(f64::from(rustconn_core::config::clamp_sidebar_width(width)));
+                } else {
+                    tracing::debug!("sidebar fit: nothing to measure");
+                }
             });
     }
 
@@ -1405,7 +1434,6 @@ impl SettingsDialog {
             &self.sidebar_drag_resize,
             &self.sidebar_width_row,
             &self.compact_ui,
-            &self.compact_auto,
             &self.terminal_passthrough_ctrl,
             &self.keyboard_passthrough,
             &self.remote_desktop_auto_capture_shortcuts,
@@ -1460,6 +1488,7 @@ impl SettingsDialog {
         load_keybinding_settings(
             &self.keybindings_accel_labels,
             &self.keybindings_overrides,
+            &self.keybindings_keep_row,
             &settings.keybindings,
         );
 
@@ -1617,7 +1646,6 @@ impl SettingsDialog {
         let sidebar_width_row_clone = self.sidebar_width_row.clone();
         let sidebar_drag_resize_clone = self.sidebar_drag_resize.clone();
         let compact_ui_clone = self.compact_ui.clone();
-        let compact_auto_clone = self.compact_auto.clone();
         let terminal_passthrough_ctrl_clone = self.terminal_passthrough_ctrl.clone();
         let keyboard_passthrough_clone = self.keyboard_passthrough.clone();
         let remote_desktop_auto_capture_shortcuts_clone =
@@ -1878,7 +1906,6 @@ impl SettingsDialog {
                 &sidebar_drag_resize_clone,
                 &sidebar_width_row_clone,
                 &compact_ui_clone,
-                &compact_auto_clone,
                 &terminal_passthrough_ctrl_clone,
                 &keyboard_passthrough_clone,
                 &remote_desktop_auto_capture_shortcuts_clone,
@@ -1917,6 +1944,7 @@ impl SettingsDialog {
                 // the file already holds rather than rewriting it.
                 ui.color_tabs_by_protocol = cur.ui.color_tabs_by_protocol;
                 ui.show_protocol_filters = cur.ui.show_protocol_filters;
+                ui.compact_auto = cur.ui.compact_auto;
                 // A file-based startup action (an RDP/.vv file passed on the CLI)
                 // has no dropdown slot — it shares index 0 with "Do nothing" — so
                 // a Settings round-trip would otherwise collapse it to None.
@@ -2053,16 +2081,14 @@ impl SettingsDialog {
     /// Loads global highlight rules into the settings dialog
     fn load_highlight_rules(&self, rules: &[rustconn_core::models::HighlightRule]) {
         // Clear existing rows
-        while let Some(row) = self.highlight_rules_list.row_at_index(0) {
-            self.highlight_rules_list.remove(&row);
-        }
+        self.highlight_rules_list.clear();
         self.highlight_rules.borrow_mut().clear();
 
         for rule in rules {
             self.highlight_rules.borrow_mut().push(rule.clone());
             let row =
                 build_highlight_rule_row(rule, &self.highlight_rules_list, &self.highlight_rules);
-            self.highlight_rules_list.append(&row);
+            self.highlight_rules_list.add(&row);
         }
     }
 
@@ -2080,12 +2106,63 @@ impl SettingsDialog {
     }
 }
 
+/// The Highlight Rules list: its own `AdwPreferencesGroup` whose rows are
+/// added and removed with `group.add` / `group.remove`. The group offers no
+/// way to enumerate rows, so the rows are kept in a `Vec` for clearing, and a
+/// placeholder row shows the empty state.
+#[derive(Clone)]
+struct HighlightRulesList {
+    group: adw::PreferencesGroup,
+    rows: Rc<RefCell<Vec<adw::ExpanderRow>>>,
+    empty_row: adw::ActionRow,
+}
+
+impl HighlightRulesList {
+    fn new() -> Self {
+        let group = adw::PreferencesGroup::new();
+        let empty_row = adw::ActionRow::builder()
+            .title(i18n("No highlight rules"))
+            .css_classes(["dim-label"])
+            .build();
+        group.add(&empty_row);
+        Self {
+            group,
+            rows: Rc::new(RefCell::new(Vec::new())),
+            empty_row,
+        }
+    }
+
+    fn group(&self) -> &adw::PreferencesGroup {
+        &self.group
+    }
+
+    fn add(&self, row: &adw::ExpanderRow) {
+        self.group.add(row);
+        self.rows.borrow_mut().push(row.clone());
+        self.empty_row.set_visible(false);
+    }
+
+    fn remove(&self, row: &adw::ExpanderRow) {
+        self.group.remove(row);
+        let mut rows = self.rows.borrow_mut();
+        rows.retain(|r| r != row);
+        self.empty_row.set_visible(rows.is_empty());
+    }
+
+    fn clear(&self) {
+        for row in self.rows.borrow_mut().drain(..) {
+            self.group.remove(&row);
+        }
+        self.empty_row.set_visible(true);
+    }
+}
+
 /// Builds a fully wired highlight-rule row: an `ExpanderRow` titled by the
 /// rule name (pattern as subtitle), with an enable switch and delete button
 /// as suffixes and `EntryRow`s for name/pattern inside.
 fn build_highlight_rule_row(
     rule: &rustconn_core::models::HighlightRule,
-    list: &gtk4::ListBox,
+    list: &HighlightRulesList,
     rules: &Rc<RefCell<Vec<rustconn_core::models::HighlightRule>>>,
 ) -> adw::ExpanderRow {
     let rule_id = rule.id;

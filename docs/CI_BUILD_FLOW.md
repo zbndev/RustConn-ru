@@ -60,6 +60,29 @@ git remote add upstream https://github.com/totoshko88/RustConn.git
 Не используй **Sync fork** вслепую: он синхронизирует ветку upstream, а здесь
 обновления принимаются по конкретному релизному тегу после просмотра.
 
+| Job | What it does |
+|-----|-------------|
+| `check` | `cargo check --all-targets` |
+| `fmt` | `cargo fmt --all -- --check` |
+| `hygiene` | The toolchain in `rust-toolchain.toml` equals `RUST_TOOLCHAIN` in `ci.yml` and `release.yml`; `scripts/check-ai-docs.sh`; `scripts/check-dup-deps.sh`; `scripts/check-lint-tables.sh`; `typos`; `cargo-machete`; on a pull request, Conventional Commit subjects for the commits it adds |
+| `i18n` | `scripts/check-i18n-escapes.sh`, `check-potfiles.sh`, `check-jump-host-wiring.sh`, `check-feature-ladders.sh`, `check-css.sh`, `check-pot-current.sh` and `check-po-complete.sh` |
+| `clippy` | Cleans the workspace crates, runs `cargo clippy --all-targets -- -D warnings`, fails if the log shows nothing was compiled, then runs `cargo doc --no-deps --document-private-items` with `RUSTDOCFLAGS=-D warnings` |
+| `test` | `cargo nextest run --profile ci --workspace`, `cargo test --workspace --doc`, `cargo nextest run --profile ci -p rustconn-cli --features full`. The `ci` profile in `.config/nextest.toml` runs every test instead of stopping at the first failure, and lists slow tests |
+| `test-core` | `cargo nextest run --profile ci -p rustconn-core --all-features` and its doctests, without the GUI dependencies |
+| `property-tests` | `cargo nextest run --profile ci -p rustconn-core --all-features --test property_tests` (25-minute timeout) |
+| `gui-tests` | The ignored GUI tests under Xvfb (`scripts/run-ignored-gui-tests.sh`) |
+| `gui-smoke` | Builds `rustconn` and starts it under Xvfb (`scripts/gui-smoke.sh`) |
+| `rpm-spec` | `rpmspec -P` and `rpmlint` on `packaging/obs/rustconn.spec` |
+| `msrv` | `cargo check --all-targets` on Rust 1.95; `RUSTUP_TOOLCHAIN=1.95.0` overrides `rust-toolchain.toml`, and the job fails if another compiler runs |
+| `cargo-deny` | Advisories, bans, licences and sources per `deny.toml`, which holds the advisory ignore list. It replaced the separate cargo-audit job |
+| `macos-sys` | Clippy and tests of the five `rustconn-*-sys` crates on macOS |
+| `macos-formula` | `ruby -c` and `brew style` on `packaging/macos/rustconn.rb` and a check of the committed icon; the build from source is informational (`continue-on-error`) |
+| `semver-core` | `cargo semver-checks` of `rustconn-core` against the latest tag. Advisory: `continue-on-error`, and not part of `ci-success` |
+| `feature-powerset` | `cargo hack --feature-powerset --depth 2 check` for `rustconn-core` and `rustconn-cli` |
+| `packaging-metadata` | `desktop-file-validate` on the desktop entry, also after merging its translations, and `appstreamcli validate --strict` on the metainfo |
+| `nix` | `nix flake check --no-build` and `nix build`. On a pull request it runs only when the flake, a `Cargo.toml`, `Cargo.lock` or `packaging/nixpkgs/` changed |
+| `ci-success` | Fails when any job except `semver-core` failed or was cancelled |
+
 ## Ручное принятие обновления upstream
 
 Подставь действительно выпущенный тег. Запускай помощник из проверенного `main`;

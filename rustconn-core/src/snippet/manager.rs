@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::config::ConfigManager;
+use crate::config::merge::{SharedBase, shared_base};
 use crate::error::{ConfigError, ConfigResult};
 use crate::models::{Snippet, SnippetSort, SnippetVariable};
 use crate::variables::VARIABLE_REGEX;
@@ -22,6 +23,8 @@ pub struct SnippetManager {
     snippets: HashMap<Uuid, Snippet>,
     /// Configuration manager for persistence
     config_manager: ConfigManager,
+    /// What this manager last saw on disk, for the merge on save.
+    base: SharedBase<Snippet>,
 }
 
 impl SnippetManager {
@@ -35,11 +38,13 @@ impl SnippetManager {
     pub fn new(config_manager: ConfigManager) -> ConfigResult<Self> {
         let snippets_vec = config_manager.load_snippets()?;
 
+        let base = shared_base(snippets_vec.clone());
         let snippets = snippets_vec.into_iter().map(|s| (s.id, s)).collect();
 
         Ok(Self {
             snippets,
             config_manager,
+            base,
         })
     }
 
@@ -50,6 +55,7 @@ impl SnippetManager {
         Self {
             snippets: HashMap::new(),
             config_manager,
+            base: shared_base(Vec::new()),
         }
     }
 
@@ -106,6 +112,17 @@ impl SnippetManager {
     /// Returns an error if the snippet doesn't exist, validation fails,
     /// or persistence fails.
     pub fn update_snippet(&mut self, id: Uuid, mut updated: Snippet) -> ConfigResult<()> {
+        updated.updated_at = chrono::Utc::now();
+        self.update_snippet_from_sync(id, updated)
+    }
+
+    /// [`Self::update_snippet`] for a version that Simple Sync brought: it keeps
+    /// the `updated_at` of the device that made the change.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::update_snippet`].
+    pub fn update_snippet_from_sync(&mut self, id: Uuid, mut updated: Snippet) -> ConfigResult<()> {
         if !self.snippets.contains_key(&id) {
             return Err(ConfigError::Validation {
                 field: "id".to_string(),
@@ -116,11 +133,10 @@ impl SnippetManager {
         // Preserve original ID
         updated.id = id;
 
-        // Preserve original creation timestamp and update modification time
+        // Preserve original creation timestamp
         if let Some(existing) = self.snippets.get(&id) {
             updated.created_at = existing.created_at;
         }
-        updated.updated_at = chrono::Utc::now();
 
         ConfigManager::validate_snippet(&updated)?;
 
@@ -490,9 +506,18 @@ impl SnippetManager {
     // ========== Persistence ==========
 
     /// Persists all snippets to storage
-    fn persist_snippets(&self) -> ConfigResult<()> {
-        let snippets: Vec<Snippet> = self.snippets.values().cloned().collect();
-        self.config_manager.save_snippets(&snippets)
+    ///
+    /// Merged with the file (see [`ConfigManager::save_snippets_merged`]), so a
+    /// snippet another process wrote since this one loaded is kept and taken in.
+    fn persist_snippets(&mut self) -> ConfigResult<()> {
+        let mine: Vec<Snippet> = self.snippets.values().cloned().collect();
+        let merged = self
+            .config_manager
+            .save_snippets_merged(&self.base, || Some(mine))?;
+        if let Some(merged) = merged {
+            self.snippets = merged.into_iter().map(|s| (s.id, s)).collect();
+        }
+        Ok(())
     }
 
     /// Reloads snippets from storage
@@ -503,6 +528,7 @@ impl SnippetManager {
     pub fn reload(&mut self) -> ConfigResult<()> {
         let snippets_vec = self.config_manager.load_snippets()?;
 
+        self.base = shared_base(snippets_vec.clone());
         self.snippets = snippets_vec.into_iter().map(|s| (s.id, s)).collect();
 
         Ok(())
@@ -553,6 +579,29 @@ mod tests {
         let snippet = manager.get_snippet(id).unwrap();
         assert_eq!(snippet.name, "List all files");
         assert_eq!(snippet.command, "ls -la --color");
+    }
+
+    #[test]
+    fn a_synced_snippet_keeps_the_time_of_the_device_that_changed_it() {
+        let (mut manager, _temp) = create_test_manager();
+        let id = manager
+            .create_snippet("List files".to_string(), "ls -la".to_string())
+            .unwrap();
+        let remote_time = chrono::Utc::now() - chrono::Duration::days(3);
+
+        let mut synced = manager.get_snippet(id).unwrap().clone();
+        synced.name = "From the other device".to_string();
+        synced.updated_at = remote_time;
+        manager.update_snippet_from_sync(id, synced).unwrap();
+        let kept = manager.get_snippet(id).unwrap();
+        assert_eq!(kept.name, "From the other device");
+        assert_eq!(kept.updated_at, remote_time);
+
+        // A local edit still stamps the current time.
+        let mut local = kept.clone();
+        local.updated_at = remote_time;
+        manager.update_snippet(id, local).unwrap();
+        assert!(manager.get_snippet(id).unwrap().updated_at > remote_time);
     }
 
     #[test]
@@ -913,5 +962,178 @@ mod tests {
         }
         // A dropdown with no selection reports GTK_INVALID_LIST_POSITION (u32::MAX).
         assert_eq!(SnippetSort::from_index(u32::MAX), SnippetSort::Name);
+    }
+
+    // ---- Two writers on one directory (the GUI and `rustconn-cli`) ----
+
+    /// Two managers over one directory: the GUI's and the CLI's.
+    fn two_writers(dir: &TempDir) -> (SnippetManager, SnippetManager) {
+        let open = || {
+            SnippetManager::new(ConfigManager::with_config_dir(dir.path().to_path_buf())).unwrap()
+        };
+        (open(), open())
+    }
+
+    fn on_disk(dir: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = ConfigManager::with_config_dir(dir.path().to_path_buf())
+            .load_snippets()
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn stale_save_keeps_both_additions(encrypt: bool) {
+        let dir = TempDir::new().unwrap();
+        if encrypt {
+            ConfigManager::with_config_dir(dir.path().to_path_buf())
+                .set_app_lock(
+                    &secrecy::SecretString::from("password one".to_string()),
+                    5,
+                    true,
+                    true,
+                )
+                .unwrap();
+        }
+        let (mut gui, mut cli) = two_writers(&dir);
+        cli.create_snippet("from-cli".into(), "echo cli".into())
+            .unwrap();
+        // The GUI loaded before the CLI wrote and now adds its own.
+        gui.create_snippet("from-gui".into(), "echo gui".into())
+            .unwrap();
+        assert_eq!(on_disk(&dir), ["from-cli", "from-gui"]);
+        // The GUI adopted the CLI's entry too.
+        assert_eq!(gui.snippet_count(), 2);
+        if encrypt {
+            let raw = std::fs::read_to_string(dir.path().join("snippets.toml")).unwrap();
+            assert!(raw.starts_with("RUSTCONN-ENCRYPTED-"), "{raw}");
+        }
+    }
+
+    #[test]
+    fn add_and_add_from_two_writers_both_survive() {
+        stale_save_keeps_both_additions(false);
+    }
+
+    #[test]
+    fn add_and_add_from_two_writers_both_survive_encrypted() {
+        stale_save_keeps_both_additions(true);
+    }
+
+    #[test]
+    fn edit_and_edit_of_one_snippet_keeps_the_newer() {
+        let dir = TempDir::new().unwrap();
+        let (mut seed, _) = two_writers(&dir);
+        let id = seed.create_snippet("s".into(), "echo".into()).unwrap();
+        let (mut gui, mut cli) = two_writers(&dir);
+
+        let mut edit = cli.get_snippet(id).unwrap().clone();
+        edit.command = "echo cli".into();
+        cli.update_snippet(id, edit).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut edit = gui.get_snippet(id).unwrap().clone();
+        edit.command = "echo gui".into();
+        gui.update_snippet(id, edit).unwrap();
+
+        let loaded = ConfigManager::with_config_dir(dir.path().to_path_buf())
+            .load_snippets()
+            .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].command, "echo gui");
+    }
+
+    #[test]
+    fn an_edit_on_the_other_side_is_not_undone_by_a_stale_save() {
+        let dir = TempDir::new().unwrap();
+        let (mut seed, _) = two_writers(&dir);
+        let id = seed.create_snippet("s".into(), "echo".into()).unwrap();
+        let (mut gui, mut cli) = two_writers(&dir);
+
+        let mut edit = cli.get_snippet(id).unwrap().clone();
+        edit.command = "echo cli".into();
+        cli.update_snippet(id, edit).unwrap();
+        // The GUI only adds another snippet; its copy of `s` is stale.
+        gui.create_snippet("other".into(), "x".into()).unwrap();
+
+        assert_eq!(gui.get_snippet(id).unwrap().command, "echo cli");
+        let loaded = ConfigManager::with_config_dir(dir.path().to_path_buf())
+            .load_snippets()
+            .unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded.iter().any(|s| s.command == "echo cli"));
+    }
+
+    #[test]
+    fn delete_here_beats_an_edit_there_and_edit_here_beats_a_delete_there() {
+        let dir = TempDir::new().unwrap();
+        let (mut seed, _) = two_writers(&dir);
+        let id = seed.create_snippet("s".into(), "echo".into()).unwrap();
+
+        // GUI deletes, CLI edited first: the user's delete stands.
+        let (mut gui, mut cli) = two_writers(&dir);
+        let mut edit = cli.get_snippet(id).unwrap().clone();
+        edit.command = "edited".into();
+        cli.update_snippet(id, edit).unwrap();
+        gui.delete_snippet(id).unwrap();
+        assert!(on_disk(&dir).is_empty());
+        assert_eq!(gui.snippet_count(), 0);
+
+        // CLI edits what the GUI already deleted: the edit is kept.
+        let (mut seed, _) = two_writers(&dir);
+        let id = seed.create_snippet("t".into(), "echo".into()).unwrap();
+        let (mut gui, mut cli) = two_writers(&dir);
+        gui.delete_snippet(id).unwrap();
+        let mut edit = cli.get_snippet(id).unwrap().clone();
+        edit.command = "edited".into();
+        cli.update_snippet(id, edit).unwrap();
+        assert_eq!(on_disk(&dir), ["t"]);
+    }
+
+    #[test]
+    fn a_deleted_snippet_adopted_from_the_other_side_can_be_deleted() {
+        let dir = TempDir::new().unwrap();
+        let (mut gui, mut cli) = two_writers(&dir);
+        let id = cli.create_snippet("c".into(), "x".into()).unwrap();
+        gui.create_snippet("g".into(), "x".into()).unwrap();
+        assert!(gui.get_snippet(id).is_some());
+        gui.delete_snippet(id).unwrap();
+        assert_eq!(on_disk(&dir), ["g"]);
+    }
+
+    #[test]
+    fn concurrent_writers_lose_nothing() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_path_buf();
+        let handles: Vec<_> = (0..4)
+            .map(|writer| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut manager =
+                        SnippetManager::new(ConfigManager::with_config_dir(path)).unwrap();
+                    for n in 0..5 {
+                        manager
+                            .create_snippet(format!("w{writer}-{n}"), "x".into())
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(on_disk(&dir).len(), 20);
+    }
+
+    #[test]
+    fn an_old_file_without_timestamps_still_loads() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("snippets.toml"),
+            "[[snippets]]\nid = \"6f1f0b3e-9d0a-4c52-8f43-0b7a6a3e2c11\"\nname = \"old\"\ncommand = \"ls\"\n",
+        )
+        .unwrap();
+        assert_eq!(on_disk(&dir), ["old"]);
     }
 }

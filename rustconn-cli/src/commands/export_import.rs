@@ -3,6 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use rustconn_core::config::BackupStatus;
+use rustconn_core::import::{
+    ImportPreview, ImportResult, MergeStrategy, NotUpdated, PreviewConnection, PreviewKind,
+};
 use rustconn_core::models::{Connection, ConnectionGroup};
 use uuid::Uuid;
 
@@ -321,10 +325,11 @@ pub(super) fn cmd_import(
     format: ImportFormatArg,
     file: Option<&Path>,
     auto: bool,
+    update: bool,
     dry_run: bool,
 ) -> Result<(), CliError> {
     if auto {
-        return cmd_import_auto(config_path, dry_run);
+        return cmd_import_auto(config_path, update, dry_run);
     }
 
     let file = file.ok_or_else(|| {
@@ -343,7 +348,7 @@ pub(super) fn cmd_import(
     let (mut existing_connections, loaded_connections) = connections_to_edit(&config_manager)?;
     let (mut existing_groups, loaded_groups) = groups_to_edit(&config_manager)?;
 
-    let import_result = import_connections(format, file)?;
+    let mut import_result = import_connections(format, file)?;
 
     println!("Import Summary:");
     println!(
@@ -381,28 +386,17 @@ pub(super) fn cmd_import(
         }
     }
 
+    let matches = matches_to_update(&import_result, &existing_connections, update);
     if dry_run {
         println!("\n[dry-run] No changes saved.");
         if !import_result.connections.is_empty() {
             println!("\nConnections that would be imported:");
-            for conn in &import_result.connections {
-                let is_duplicate = existing_connections
-                    .iter()
-                    .any(|c| c.name == conn.name && c.host == conn.host);
-                let status = if is_duplicate {
-                    " (duplicate, skip)"
-                } else {
-                    ""
-                };
-                println!(
-                    "  - {} ({}://{}:{}){}",
-                    conn.name,
-                    conn.protocol.as_str(),
-                    conn.host,
-                    conn.port,
-                    status
-                );
-            }
+            print_would_import(
+                &import_result.connections,
+                &existing_connections,
+                &matches,
+                "  ",
+            );
         }
     }
 
@@ -413,6 +407,12 @@ pub(super) fn cmd_import(
     let initial_group_count = existing_groups.len();
     let saved_groups: HashSet<Uuid> = existing_groups.iter().map(|g| g.id).collect();
 
+    let ids = separate_from_saved(&mut import_result, &existing_connections, &matches);
+    if update {
+        println!("\nSaved connections:");
+    }
+    let added = &import_result.connections;
+    let updated = update_saved(&mut existing_connections, &matches, added, &ids, "  ");
     let mut connections = import_result.connections;
     let mut credentials = import_result.credentials;
     merge_imported_groups(&mut existing_groups, import_result.groups, &mut connections);
@@ -445,12 +445,10 @@ pub(super) fn cmd_import(
         return Ok(());
     }
 
-    store_imported_passwords(
-        &config_manager,
-        &mut existing_connections[initial_count..],
-        &existing_groups,
-        &mut credentials,
-    )?;
+    ask_until_stored(&mut existing_connections[initial_count..], &credentials);
+
+    // Before anything is written, snippets included.
+    back_up_before_update(&config_manager, updated)?;
 
     // Merge snippets (native format only)
     let mut new_snippets = 0;
@@ -459,6 +457,7 @@ pub(super) fn cmd_import(
             .load_snippets()
             .map_err(|e| CliError::Config(format!("Failed to load existing snippets: {e}")))?;
         let initial_snippet_count = existing_snippets.len();
+        let snippets_base = rustconn_core::config::merge::shared_base(existing_snippets.clone());
 
         for snippet in import_result.snippets {
             let is_duplicate = existing_snippets.iter().any(|s| s.name == snippet.name);
@@ -469,15 +468,30 @@ pub(super) fn cmd_import(
 
         new_snippets = existing_snippets.len() - initial_snippet_count;
         config_manager
-            .save_snippets(&existing_snippets)
-            .map_err(|e| CliError::Config(format!("Failed to save snippets: {e}")))?;
+            .save_snippets_merged(&snippets_base, || Some(existing_snippets))
+            .map_err(|e| CliError::Config(format!("Failed to save snippets: {e}")))
+            .map(|_| ())?;
     }
 
-    loaded_connections.save(&config_manager, &existing_connections)?;
+    let loaded_connections =
+        loaded_connections.save_and_keep(&config_manager, &existing_connections)?;
     loaded_groups.save(&config_manager, &existing_groups)?;
+    let stored = store_imported_passwords(
+        &config_manager,
+        &mut existing_connections,
+        initial_count,
+        &existing_groups,
+        &mut credentials,
+    )?;
+    if stored > 0 {
+        loaded_connections.save(&config_manager, &existing_connections)?;
+    }
 
     println!("\nMerge results:");
     println!("  New connections added: {new_connections}");
+    if update {
+        println!("  Saved connections updated: {updated}");
+    }
     println!("  New groups added: {new_groups}");
     println!("  New snippets added: {new_snippets}");
     println!("  Total connections: {}", existing_connections.len());
@@ -485,6 +499,192 @@ pub(super) fn cmd_import(
     print_saved_groups_receiving(&received, &existing_groups);
 
     Ok(())
+}
+
+/// The imported connections that match one of `saved`, for `--update`; none without
+/// it. The import preview decides, as in the GUI.
+fn matches_to_update(
+    result: &ImportResult,
+    saved: &[Connection],
+    update: bool,
+) -> Vec<PreviewConnection> {
+    if !update {
+        return Vec::new();
+    }
+    let strategy = MergeStrategy::UpdateExisting;
+    let mut matches =
+        ImportPreview::from_result(result, saved, &[], strategy, "cli", "").connections;
+    matches.retain(|entry| entry.is_duplicate);
+    matches
+}
+
+/// Prints each connection of a dry run, and what the import would do with it.
+fn print_would_import(
+    connections: &[Connection],
+    saved: &[Connection],
+    matches: &[PreviewConnection],
+    indent: &str,
+) {
+    for conn in connections {
+        let status = if exact_match(matches, conn.id).is_some() {
+            " (already saved, see below)"
+        } else if saved
+            .iter()
+            .any(|c| c.name == conn.name && c.host == conn.host)
+        {
+            " (duplicate, skip)"
+        } else {
+            ""
+        };
+        println!("{indent}- {} ({}){status}", conn.name, address(conn));
+    }
+}
+
+fn address(conn: &Connection) -> String {
+    format!("{}://{}:{}", conn.protocol.as_str(), conn.host, conn.port)
+}
+
+/// The saved connection that the imported one with `id` is an exact duplicate of.
+fn exact_match(matches: &[PreviewConnection], id: Uuid) -> Option<Uuid> {
+    matches
+        .iter()
+        .find(|entry| entry.connection.id == id && entry.kind == PreviewKind::ExactDuplicate)
+        .and_then(|entry| entry.existing_id)
+}
+
+/// Keeps a copy of `connections.toml` before an `--update` rewrites it, so a wrong
+/// update can be undone by hand. A copy that already exists is the older state and
+/// is kept as it is; the message says which of the two this run has.
+fn back_up_before_update(
+    config_manager: &rustconn_core::config::ConfigManager,
+    updated: usize,
+) -> Result<(), CliError> {
+    if updated == 0 {
+        return Ok(());
+    }
+    let (backup, status) = config_manager
+        .backup_connections_file_status("pre-import-update")
+        .map_err(|e| CliError::Config(format!("Failed to back up the connections: {e}")))?;
+    match status {
+        BackupStatus::Created => println!(
+            "  Copy of the connections before the update: {}",
+            backup.display()
+        ),
+        BackupStatus::KeptOlder => println!(
+            "  Kept the older copy of the connections, from before an earlier update: {}",
+            backup.display()
+        ),
+        BackupStatus::NothingToBackUp => {}
+    }
+    Ok(())
+}
+
+/// Updates the connections of `saved` that `matches` holds, prints each change and
+/// each match left alone, and returns how many were updated.
+///
+/// `added` holds the connections the import adds, and `ids` where the others of the
+/// import went, for the jump hosts.
+fn update_saved(
+    saved: &mut [Connection],
+    matches: &[PreviewConnection],
+    added: &[Connection],
+    ids: &HashMap<Uuid, Uuid>,
+    indent: &str,
+) -> usize {
+    let known: HashSet<Uuid> = saved.iter().chain(added).map(|c| c.id).collect();
+    let jump_host = |id: Uuid| {
+        ids.get(&id)
+            .copied()
+            .or_else(|| known.contains(&id).then_some(id))
+    };
+    // A jump host reads better by its name.
+    let names: HashMap<String, String> = saved
+        .iter()
+        .chain(added)
+        .map(|c| (format!("\"{}\"", c.id), format!("{:?}", c.name)))
+        .collect();
+    let shown = |value: &Option<String>| {
+        let value = value.as_deref().unwrap_or("(not set)");
+        names.get(value).map_or(value, String::as_str).to_owned()
+    };
+    let mut updated = HashSet::new();
+    let mut unchanged = 0;
+    for entry in matches {
+        let Some(own) = saved.iter_mut().find(|c| Some(c.id) == entry.existing_id) else {
+            continue;
+        };
+        if updated.contains(&own.id) {
+            println!(
+                "{indent}- {}: not updated again, the import holds it twice",
+                own.name
+            );
+            continue;
+        }
+        // Nobody can confirm a potential duplicate here.
+        match entry.update(own, false, jump_host) {
+            Ok(update) => {
+                println!("{indent}- {} ({}): update", own.name, address(own));
+                for change in &update.changes {
+                    if change.is_hidden() {
+                        println!("{indent}    {}: changed, value hidden", change.field);
+                        continue;
+                    }
+                    println!(
+                        "{indent}    {}: {} → {}",
+                        change.field,
+                        shown(&change.before),
+                        shown(&change.after),
+                    );
+                }
+                *own = update.connection;
+                updated.insert(own.id);
+            }
+            Err(NotUpdated::Unchanged) => unchanged += 1,
+            Err(reason) => {
+                // Such an import is not a saved connection's twin, so it is added as
+                // a new one unless it is a duplicate by name and host.
+                let reason = if reason == NotUpdated::NotConfirmed {
+                    "only its name or its address is the same; the saved one is left as it is, and the import is handled as a separate connection".to_owned()
+                } else {
+                    reason.to_string()
+                };
+                println!(
+                    "{indent}- {} ({}): not updated from '{}' ({}), {reason}",
+                    own.name,
+                    address(own),
+                    entry.connection.name,
+                    address(&entry.connection),
+                );
+            }
+        }
+    }
+    if unchanged > 0 {
+        println!("{indent}- {unchanged} already up to date");
+    }
+    updated.len()
+}
+
+/// Drops the imported connections that are already saved (same name and host, or an
+/// exact one of `matches`), so that what jumped through one of them uses the saved
+/// one, and gives the rest ids of their own: a native export carries the ids of its
+/// originals, and two connections with one id end up as one.
+///
+/// Returns the id that now stands for each imported one that was dropped or renewed.
+fn separate_from_saved(
+    result: &mut ImportResult,
+    saved: &[Connection],
+    matches: &[PreviewConnection],
+) -> HashMap<Uuid, Uuid> {
+    let mut ids = result.skip_saved(|conn| {
+        exact_match(matches, conn.id).or_else(|| {
+            saved
+                .iter()
+                .find(|c| c.name == conn.name && c.host == conn.host)
+                .map(|c| c.id)
+        })
+    });
+    ids.extend(result.renew_used_ids(|id| saved.iter().any(|c| c.id == id)));
+    ids
 }
 
 /// The saved groups that imported connections went to, each with how many,
@@ -568,41 +768,94 @@ fn count_with_password(added: &[Connection], credentials: &ImportedCredentials) 
         .count()
 }
 
-/// Puts the saved passwords of the `added` connections in the secret backend,
-/// as the GUI's import does, so that the connections can read them from there
-/// (password source Vault). A password that cannot be stored is reported and
-/// its connection asks for one instead: an import must not leave a connection
+/// Points the `added` connections that came with a saved password at a
+/// password prompt, until [`store_imported_passwords`] has stored it.
+///
+/// So the connections are saved before any password is written: a save that
+/// fails leaves no password in the vault for a connection that does not exist,
+/// and a store that fails, or a second save that does, leaves a connection that
+/// asks, never one pointing at a vault entry that is not there.
+fn ask_until_stored(added: &mut [Connection], credentials: &ImportedCredentials) {
+    for conn in added {
+        if credentials
+            .get(&conn.id)
+            .is_some_and(|cr| cr.password.is_some())
+        {
+            conn.password_source = rustconn_core::models::PasswordSource::Prompt;
+        }
+    }
+}
+
+/// Puts the saved passwords of the connections from `first_added` on in the
+/// secret backend, as the GUI's import does, so that the connections can read
+/// them from there (password source Vault), and returns how many it stored.
+/// The backend is the one of each connection's backend profile, as for
+/// `secret set`. A password that cannot be stored is reported and its
+/// connection asks for one instead: an import must not leave a connection
 /// pointing at a vault entry that does not exist.
 ///
-/// Runs before the connections are saved, with the merged `groups`, so the
-/// vault keys are those of the saved connections.
+/// Nor may it replace a password it did not bring. A connection whose vault
+/// key already belongs to an earlier one in `connections`, saved or imported
+/// (see [`rustconn_core::secret::vault_key_owner`]), gets no password stored
+/// and asks for one, and a warning names both. The duplicate check is name and
+/// host, so a re-imported `Prod/db` whose host changed is added, and its key on
+/// the keyring is the saved `Prod/db`'s.
+///
+/// Runs with the merged `groups`, so the vault keys are those of the saved
+/// connections.
 ///
 /// # Errors
 ///
-/// Returns [`CliError::Config`] when the settings cannot be loaded and
-/// [`CliError::Secret`] for a configured backend this build does not know.
+/// Returns [`CliError::Config`] when the settings cannot be loaded.
 #[cfg(feature = "secret-management")]
 fn store_imported_passwords(
     config_manager: &rustconn_core::config::ConfigManager,
-    added: &mut [Connection],
+    connections: &mut [Connection],
+    first_added: usize,
     groups: &[ConnectionGroup],
     credentials: &mut ImportedCredentials,
-) -> Result<(), CliError> {
-    if count_with_password(added, credentials) == 0 {
-        return Ok(());
+) -> Result<usize, CliError> {
+    use rustconn_core::models::PasswordSource;
+    if count_with_password(&connections[first_added..], credentials) == 0 {
+        return Ok(0);
     }
     let settings = config_manager
         .load_settings()
         .map_err(|e| CliError::Config(format!("Failed to load settings: {e}")))?;
-    let backend = super::secret::resolve_backend_type(None, &settings)?;
     let mut stored = 0_usize;
-    for conn in added.iter_mut() {
+    for i in first_added..connections.len() {
+        let (earlier, rest) = connections.split_at_mut(i);
+        let conn = &mut rest[0];
         let Some(creds) = credentials.remove(&conn.id) else {
             continue;
         };
         let Some(password) = creds.password else {
             continue;
         };
+        let settings = match super::secret::settings_for_connection(&settings, conn, groups) {
+            Ok(settings) => settings,
+            Err(e) => {
+                eprintln!(
+                    "Warning: the saved password of '{}' was not stored: {e}. \
+                     The connection asks for a password on connect.",
+                    conn.name
+                );
+                conn.password_source = PasswordSource::Prompt;
+                continue;
+            }
+        };
+        let backend = settings.secrets.preferred_backend;
+        if let Some(owner) = rustconn_core::secret::vault_key_owner(conn, earlier, groups, backend)
+        {
+            eprintln!(
+                "Warning: the saved password of '{}' ({}) was not stored: its vault key \
+                 belongs to '{}' ({}), whose password it would replace. The connection \
+                 asks for a password on connect.",
+                conn.name, conn.host, owner.name, owner.host
+            );
+            conn.password_source = PasswordSource::Prompt;
+            continue;
+        }
         let username = creds
             .username
             .or_else(|| conn.username.clone())
@@ -612,7 +865,7 @@ fn store_imported_passwords(
             &settings, backend, &keys, &keepass, conn, &username, password,
         ) {
             Ok(_) => {
-                conn.password_source = rustconn_core::models::PasswordSource::Vault;
+                conn.password_source = PasswordSource::Vault;
                 stored += 1;
             }
             Err(e) => {
@@ -621,12 +874,12 @@ fn store_imported_passwords(
                      The connection asks for a password on connect.",
                     conn.name
                 );
-                conn.password_source = rustconn_core::models::PasswordSource::Prompt;
+                conn.password_source = PasswordSource::Prompt;
             }
         }
     }
     println!("  Saved passwords stored in the secret backend: {stored}");
-    Ok(())
+    Ok(stored)
 }
 
 /// Builds without `secret-management` have no backend to store into: the
@@ -635,12 +888,13 @@ fn store_imported_passwords(
 #[cfg(not(feature = "secret-management"))]
 fn store_imported_passwords(
     _config_manager: &rustconn_core::config::ConfigManager,
-    added: &mut [Connection],
+    connections: &mut [Connection],
+    first_added: usize,
     _groups: &[ConnectionGroup],
     credentials: &mut ImportedCredentials,
-) -> Result<(), CliError> {
+) -> Result<usize, CliError> {
     let mut left_out = 0_usize;
-    for conn in added.iter_mut() {
+    for conn in &mut connections[first_added..] {
         if credentials
             .remove(&conn.id)
             .is_some_and(|cr| cr.password.is_some())
@@ -656,7 +910,7 @@ fn store_imported_passwords(
              ask for a password on connect."
         );
     }
-    Ok(())
+    Ok(0)
 }
 
 /// Adds the imported groups to the saved ones and points the imported
@@ -791,7 +1045,11 @@ fn import_connections(
     reason = "auto-import probes every source location and aggregates results inline; \
               extracting per-source probes would only relocate the boilerplate"
 )]
-fn cmd_import_auto(config_path: Option<&Path>, dry_run: bool) -> Result<(), CliError> {
+fn cmd_import_auto(
+    config_path: Option<&Path>,
+    update: bool,
+    dry_run: bool,
+) -> Result<(), CliError> {
     use rustconn_core::import::{AsbruImporter, ImportSource, RemminaImporter, SshConfigImporter};
 
     let sources: Vec<Box<dyn ImportSource>> = vec![
@@ -827,6 +1085,7 @@ fn cmd_import_auto(config_path: Option<&Path>, dry_run: bool) -> Result<(), CliE
 
     let initial_count = existing_connections.len();
     let mut credentials = ImportedCredentials::new();
+    let mut updated = 0;
     let initial_group_count = existing_groups.len();
     let saved_groups: HashSet<Uuid> = existing_groups.iter().map(|g| g.id).collect();
 
@@ -835,7 +1094,7 @@ fn cmd_import_auto(config_path: Option<&Path>, dry_run: bool) -> Result<(), CliE
 
         match source.import() {
             Ok(result) => {
-                let result = result.with_validation_warnings();
+                let mut result = result.with_validation_warnings();
                 println!(
                     "  Found {} connections, {} groups",
                     result.connections.len(),
@@ -846,30 +1105,27 @@ fn cmd_import_auto(config_path: Option<&Path>, dry_run: bool) -> Result<(), CliE
                     println!("  Warning: {warning}");
                 }
 
+                // Not one that an earlier source of this run added.
+                let saved = &existing_connections[..initial_count];
+                let matches = matches_to_update(&result, saved, update);
                 if dry_run {
-                    for conn in &result.connections {
-                        let is_duplicate = existing_connections
-                            .iter()
-                            .any(|c| c.name == conn.name && c.host == conn.host);
-                        let status = if is_duplicate {
-                            " (duplicate, skip)"
-                        } else {
-                            ""
-                        };
-                        println!(
-                            "    - {} ({}://{}:{}){}",
-                            conn.name,
-                            conn.protocol.as_str(),
-                            conn.host,
-                            conn.port,
-                            status
-                        );
-                    }
+                    print_would_import(
+                        &result.connections,
+                        &existing_connections,
+                        &matches,
+                        "    ",
+                    );
                 }
 
                 // A dry run merges too, into this command's copies (see
                 // `cmd_import`), so it marks a connection that an earlier
                 // source supplies as a duplicate, as the import skips it.
+                let ids = separate_from_saved(&mut result, &existing_connections, &matches);
+                if !matches.is_empty() {
+                    println!("  Saved connections:");
+                }
+                let added = &result.connections;
+                updated += update_saved(&mut existing_connections, &matches, added, &ids, "    ");
                 let mut connections = result.connections;
                 credentials.extend(result.credentials);
                 merge_imported_groups(&mut existing_groups, result.groups, &mut connections);
@@ -910,20 +1166,30 @@ fn cmd_import_auto(config_path: Option<&Path>, dry_run: bool) -> Result<(), CliE
             println!("  Saved passwords that would go to the secret backend: {with_passwords}");
         }
     } else {
-        store_imported_passwords(
+        ask_until_stored(&mut existing_connections[initial_count..], &credentials);
+        back_up_before_update(&config_manager, updated)?;
+        let loaded_connections =
+            loaded_connections.save_and_keep(&config_manager, &existing_connections)?;
+        loaded_groups.save(&config_manager, &existing_groups)?;
+        let stored = store_imported_passwords(
             &config_manager,
-            &mut existing_connections[initial_count..],
+            &mut existing_connections,
+            initial_count,
             &existing_groups,
             &mut credentials,
         )?;
-        loaded_connections.save(&config_manager, &existing_connections)?;
-        loaded_groups.save(&config_manager, &existing_groups)?;
+        if stored > 0 {
+            loaded_connections.save(&config_manager, &existing_connections)?;
+        }
 
         let new_connections = existing_connections.len() - initial_count;
         let new_groups = existing_groups.len() - initial_group_count;
 
         println!("\nAuto-import results:");
         println!("  New connections added: {new_connections}");
+        if update {
+            println!("  Saved connections updated: {updated}");
+        }
         println!("  New groups added: {new_groups}");
         println!("  Total connections: {}", existing_connections.len());
         println!("  Total groups: {}", existing_groups.len());

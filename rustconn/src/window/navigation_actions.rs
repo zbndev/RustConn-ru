@@ -3,6 +3,80 @@
 //! Extracted from `window/mod.rs` to reduce module complexity.
 
 use super::*;
+use crate::i18n::i18n;
+
+/// Says once that keyboard passthrough now sends the Quit and Fullscreen shortcuts to
+/// the session, with a button that keeps them in RustConn as before 0.30.1. The keys
+/// are not named, because both can be rebound.
+fn show_passthrough_notice(
+    window: &adw::ApplicationWindow,
+    state: &SharedAppState,
+    overlay: &crate::toast::ToastOverlay,
+) {
+    if !with_state(state, |s| {
+        s.settings().keybindings.needs_passthrough_notice()
+    }) {
+        return;
+    }
+    // The toast goes to this window's overlay. When the switch came from a detached
+    // window the main one is hidden or covered, and the one-time notice would be
+    // spent unseen: leave it for the next switch from here.
+    let shown_here = window.is_mapped()
+        && window
+            .application()
+            .and_then(|app| app.active_window())
+            .is_none_or(|active| &active == window.upcast_ref::<gtk4::Window>());
+    if !shown_here {
+        return;
+    }
+    update_keybindings(state, |keybindings| {
+        keybindings.passthrough_notice_shown = true;
+    });
+    let title = i18n("Quit and Fullscreen shortcuts now go to the session");
+    let toast = crate::toast::plain_toast(&title);
+    // A toast's own title is cut off in a narrow window, next to a button.
+    let label = gtk4::Label::builder()
+        .label(&title)
+        .css_classes(["heading"])
+        .wrap(true)
+        .natural_wrap_mode(gtk4::NaturalWrapMode::None)
+        .xalign(0.0)
+        .build();
+    toast.set_custom_title(Some(&label));
+    // Long enough to read and choose, but it must not hold back the toasts
+    // queued behind it: the notice is shown only once and the choice stays in
+    // Settings.
+    toast.set_timeout(20);
+    toast.set_button_label(Some(&i18n("Keep in RustConn")));
+    let window = window.downgrade();
+    let state = state.clone();
+    toast.connect_button_clicked(move |_| {
+        update_keybindings(&state, |keybindings| {
+            keybindings.set_keeps_quit_and_fullscreen(true);
+        });
+        if crate::app::passthrough_active()
+            && let Some(app) = window
+                .upgrade()
+                .and_then(|w| w.application())
+                .and_downcast::<adw::Application>()
+        {
+            crate::app::set_passthrough(&app, &state, true);
+        }
+    });
+    overlay.widget().add_toast(toast);
+}
+
+/// Changes the keybinding settings and saves them.
+fn update_keybindings(
+    state: &SharedAppState,
+    change: impl FnOnce(&mut rustconn_core::config::keybindings::KeybindingSettings),
+) {
+    let mut state = state.borrow_mut();
+    change(&mut state.settings_mut().keybindings);
+    if let Err(e) = state.save_settings() {
+        tracing::warn!(error = %e, "Failed to save the keyboard passthrough settings");
+    }
+}
 
 impl MainWindow {
     pub(crate) fn setup_navigation_actions(
@@ -16,7 +90,14 @@ impl MainWindow {
         // Focus sidebar action
         let focus_sidebar_action = gio::SimpleAction::new("focus-sidebar", None);
         let sidebar_clone = sidebar.clone();
+        let split_view_weak = self.overlay_split_view.downgrade();
         focus_sidebar_action.connect_activate(move |_, _| {
+            // As for Ctrl+F: a hidden sidebar cannot show where the focus went.
+            if let Some(split_view) = split_view_weak.upgrade()
+                && !split_view.shows_sidebar()
+            {
+                split_view.set_show_sidebar(true);
+            }
             sidebar_clone.list_view().grab_focus();
         });
         window.add_action(&focus_sidebar_action);
@@ -83,8 +164,10 @@ impl MainWindow {
         let state_clone = state.clone();
         let sidebar_clone = sidebar.clone();
         let notebook_clone = terminal_notebook.clone();
+        let split_view_clone = self.split_view.clone();
         let monitoring_clone = self.monitoring.clone();
         let bridges_clone = self.session_split_bridges.clone();
+        let activity_clone = self.activity_coordinator.clone();
         switch_tab_action.connect_activate(move |_, _| {
             if let Some(win) = window_weak.upgrade() {
                 Self::show_command_palette(
@@ -92,8 +175,10 @@ impl MainWindow {
                     &state_clone,
                     &sidebar_clone,
                     &notebook_clone,
+                    &split_view_clone,
                     &monitoring_clone,
                     &bridges_clone,
+                    &activity_clone,
                     "%",
                 );
             }
@@ -132,24 +217,23 @@ impl MainWindow {
         window.add_action(&toggle_fullscreen_action);
 
         // Toggle compact interface (stateful per GNOME HIG — menu shows a
-        // checkmark). Reflects and persists the manual compact setting; the
-        // automatic-on-small-windows preference is preserved untouched.
+        // checkmark). Reflects and persists the compact setting.
         let initial_compact = state.borrow().settings().ui.compact_ui;
         let toggle_compact_action =
             gio::SimpleAction::new_stateful("toggle-compact", None, &initial_compact.to_variant());
         let state_for_compact = state.clone();
         toggle_compact_action.connect_activate(move |action, _| {
-            let (manual, auto) = {
+            let compact = {
                 let mut st = state_for_compact.borrow_mut();
                 let ui = &mut st.settings_mut().ui;
                 ui.compact_ui = !ui.compact_ui;
-                (ui.compact_ui, ui.compact_auto)
+                ui.compact_ui
             };
             if let Err(e) = state_for_compact.borrow().save_settings() {
                 tracing::warn!(error = %e, "Failed to persist compact interface toggle");
             }
-            crate::app::set_compact_prefs(manual, auto);
-            action.set_state(&manual.to_variant());
+            crate::app::set_compact_pref(compact);
+            action.set_state(&compact.to_variant());
         });
         window.add_action(&toggle_compact_action);
 
@@ -187,8 +271,8 @@ impl MainWindow {
         window.add_action(&show_welcome_action);
 
         // Toggle keyboard passthrough mode (stateful)
-        // When enabled, all keybindings except quit/fullscreen/passthrough-toggle
-        // are disabled so keys pass through to VTE terminal or embedded viewer.
+        // When enabled, all keybindings except the toggle itself are disabled so
+        // keys pass through to VTE terminal or embedded viewer.
         let toggle_passthrough_action =
             gio::SimpleAction::new_stateful("toggle-passthrough", None, &false.to_variant());
         let window_weak = window.downgrade();
@@ -237,19 +321,45 @@ impl MainWindow {
                     crate::i18n::i18n("Keyboard passthrough disabled — shortcuts restored")
                 };
                 toast_overlay_clone.show_toast(&message);
+                if win.is_fullscreen()
+                    && let Some(hint) = super::fullscreen_header::pointer_hint(&win)
+                {
+                    toast_overlay_clone.show_toast(&hint);
+                }
+                // Last: it stays until it is dismissed, and holds back the toasts
+                // queued after it.
+                if new_state {
+                    show_passthrough_notice(&win, &state_clone, &toast_overlay_clone);
+                }
             }
         });
         window.add_action(&toggle_passthrough_action);
 
+        // Fullscreen hides the header, and in passthrough F11 does not bring it back.
+        let toast_for_fullscreen = self.toast_overlay.clone();
+        window.connect_fullscreened_notify(move |win| {
+            if win.is_fullscreen()
+                && let Some(hint) = super::fullscreen_header::pointer_hint(win)
+            {
+                let toast = crate::toast::plain_toast(&hint);
+                // Shown even while the passthrough notice waits to be dismissed.
+                toast.set_priority(adw::ToastPriority::High);
+                toast_for_fullscreen.widget().add_toast(toast);
+            }
+        });
+
         // Restore saved passthrough state from the previous session. If the
         // user had passthrough active at last close, re-engage it now so the
-        // mode survives a restart (issue #274 follow-up). The action is
-        // already on the window so we can activate it normally.
-        {
-            let saved_passthrough = with_state(state, |s| s.settings().ui.keyboard_passthrough);
-            if saved_passthrough {
-                toggle_passthrough_action.activate(None);
-            }
+        // mode survives a restart (issue #274 follow-up). Only once the window is
+        // up: the shortcuts are registered after this, which undid it, and a toast
+        // added earlier never times out.
+        if with_state(state, |s| s.settings().ui.keyboard_passthrough) {
+            let pending = std::cell::Cell::new(Some(toggle_passthrough_action));
+            window.connect_map(move |_| {
+                if let Some(action) = pending.take() {
+                    glib::idle_add_local_once(move || action.activate(None));
+                }
+            });
         }
 
         // Toggle cluster broadcast mode (stateful, per active tab's cluster).
@@ -263,6 +373,8 @@ impl MainWindow {
         let bridges_for_action = session_split_bridges.clone();
         let toast_for_action = self.toast_overlay.clone();
         let broadcast_toggle_widget = self.broadcast_toggle.clone();
+        let window_for_action = window.downgrade();
+        let confirmed_for_production = Rc::new(std::cell::Cell::new(false));
         toggle_broadcast_action.connect_activate(move |action, _| {
             let Some(session_id) = notebook_for_action.get_active_session_id() else {
                 return;
@@ -271,6 +383,32 @@ impl MainWindow {
                 return;
             };
             let new_state = !bridge.broadcast_active.get();
+            // Any production pane: ask before the first keystroke
+            // can reach them, and enable through the same code on accept.
+            if new_state {
+                let sessions = bridge.active_sessions();
+                let production = super::group_broadcast::production_session_count(
+                    &notebook_for_action,
+                    &sessions,
+                );
+                if rustconn_core::models::broadcast_needs_production_confirmation(production)
+                    && !confirmed_for_production.replace(false)
+                    && let Some(win) = window_for_action.upgrade()
+                {
+                    let action = action.clone();
+                    let confirmed = Rc::clone(&confirmed_for_production);
+                    super::group_broadcast::confirm_large_group_broadcast(
+                        &win,
+                        sessions.len(),
+                        production,
+                        move || {
+                            confirmed.set(true);
+                            action.activate(None);
+                        },
+                    );
+                    return;
+                }
+            }
             bridge.broadcast_active.set(new_state);
             // Each terminal panel gets its Broadcast check box, or loses it.
             bridge.refresh_broadcast_controls();
@@ -597,6 +735,11 @@ pub(super) fn wire_broadcast_for_session(
     let notebook_for_cb = notebook.clone();
 
     notebook.connect_commit(sid, move |text| {
+        // Text RustConn sends itself (auto-login, expect answers, macros,
+        // snippets) is not what the user typed and must not be mirrored.
+        if crate::terminal::script_recorder::in_automated_send() {
+            return;
+        }
         if !bridge_for_cb.broadcast_active.get() {
             return;
         }

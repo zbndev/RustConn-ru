@@ -104,11 +104,13 @@ image.pane-view-only-badge {
 .split-panel-color-4 > .split-pane-header { background-color: alpha(#2190a4, 0.15); }
 .split-panel-color-5 > .split-pane-header { background-color: alpha(#ed333b, 0.15); }
 
+/* Borders in this file are alpha(currentColor, 0.15), libadwaita's own border
+ * colour, rather than the GTK 3 `@borders` name. */
 /* Empty panel placeholder styling */
 /* Empty panel displays placeholder with Select Tab button */
 .empty-panel-placeholder {
     background-color: alpha(@view_bg_color, 0.5);
-    border: 2px dashed alpha(@borders, 0.5);
+    border: 2px dashed alpha(currentColor, 0.15);
     border-radius: 6px;
 }
 
@@ -274,7 +276,9 @@ window.compact-manual headerbar {
 }
 
 .bulk-action:hover {
-    background-color: alpha(@theme_fg_color, 0.08);
+    /* currentColor, as libadwaita tints its own flat buttons: no named colour
+     * (`@theme_fg_color` was a GTK 3 name) and right in light and dark. */
+    background-color: alpha(currentColor, 0.08);
 }
 
 /* The "Delete Selected" button is a plain symbolic icon, NOT a permanently
@@ -346,8 +350,8 @@ label.warning {
 
 /* Keyboard shortcuts dialog styles */
 .keycap {
-    background-color: alpha(@theme_fg_color, 0.1);
-    border: 1px solid alpha(@borders, 0.5);
+    background-color: alpha(currentColor, 0.1);
+    border: 1px solid alpha(currentColor, 0.15);
     border-radius: 4px;
     padding: 2px 8px;
     font-family: monospace;
@@ -632,7 +636,7 @@ window:not(.compact):not(.macos) .sidebar-search-row {
 
 /* Description TextView border inside ActionRow suffix */
 .connection-dialog scrolledwindow > textview {
-    border: 1px solid alpha(@borders, 0.5);
+    border: 1px solid alpha(currentColor, 0.15);
     border-radius: 6px;
 }
 
@@ -658,7 +662,7 @@ window:not(.compact):not(.macos) .sidebar-search-row {
 .playback-toolbar {
     padding: 4px 8px;
     background-color: alpha(@headerbar_bg_color, 0.6);
-    border-bottom: 1px solid @borders;
+    border-bottom: 1px solid alpha(currentColor, 0.15);
 }
 
 .playback-status-label {
@@ -681,7 +685,7 @@ window:not(.compact):not(.macos) .sidebar-search-row {
 .tunnel-node {
     padding: 8px 12px;
     border-radius: 8px;
-    border: 1px solid alpha(@borders, 0.5);
+    border: 1px solid alpha(currentColor, 0.15);
     background-color: alpha(@card_bg_color, 0.5);
 }
 
@@ -803,6 +807,34 @@ window.compact headerbar .title {
     padding: 0;
 }
 
+/* Dialogs keep the standard header bar in compact. An AdwDialog is not a
+ * toplevel: it sits inside the application window (`dialog-host > dialog`), so
+ * it is a descendant of `window.compact` and the compact header rules above
+ * matched its header bar too, which made every dialog header visibly thinner
+ * than the same dialog in regular density. Compact trims the main window's
+ * chrome only, so restore here what a dialog header has outside compact: the
+ * `window headerbar` metrics set earlier in this file and libadwaita's own
+ * button metrics. The extra `dialog` node outranks both compact selectors. */
+window.compact dialog headerbar,
+window.compact-manual dialog headerbar {
+    min-height: 38px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+}
+
+window.compact dialog headerbar button,
+window.compact-manual dialog headerbar button {
+    min-height: 24px;
+    min-width: 16px;
+    padding: 5px 10px;
+}
+
+window.compact dialog headerbar button.image-button,
+window.compact-manual dialog headerbar button.image-button {
+    min-width: 24px;
+    padding: 5px;
+}
+
 /* Shell header button in compact: hide the "Shell" TEXT, keep the terminal
  * icon (0.23.5 audit p.6 — the icon must stay reachable on a small window).
  * The icon↔label 6px gap lives in CSS (`.shell-button-label` margin-start),
@@ -813,7 +845,9 @@ window.compact headerbar .title {
 }
 
 window.compact .shell-button-label,
-window.narrow .shell-button-label {
+window.narrow .shell-button-label,
+window.narrow .header-pill-label,
+window.tabs-merged .header-pill-label {
     font-size: 0;
     opacity: 0;
     min-width: 0;
@@ -821,6 +855,25 @@ window.narrow .shell-button-label {
     padding: 0;
 }
 
+/* The Broadcast and Passthrough pills appear while a session is open. The style
+ * is made for large standalone buttons: at its own 10px of padding they are
+ * taller than the header bar's other buttons, so the bar grew when one appeared
+ * and the session below it was resized. */
+headerbar button.pill,
+window.tabs-merged tabbar button.pill {
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+
+/* The merged compact row (tabs and header in one row, issue #606): the
+ * Broadcast, Tab Broadcast and Passthrough pills keep their icon and colour
+ * and lose their text (collapsed above), so a pill's own padding has to come
+ * down to an icon button's, or each would still take a word's width. */
+window.narrow headerbar button.pill,
+window.tabs-merged tabbar button.pill {
+    padding-left: 8px;
+    padding-right: 8px;
+}
 /* Sidebar title ("Connections") — hidden in compact to save horizontal space.
  * Targets the dedicated `.sidebar-panel-title` class on the AdwWindowTitle
  * (set in sidebar_ui.rs) so the match is exact. Collapse both the labels and
@@ -865,8 +918,9 @@ window.compact .sidebar scrolledwindow {
     margin-bottom: 0;
 }
 
-/* Tab bar — slimmer rows and tabs */
-window.compact tabbar tab {
+/* Tab bar — slimmer rows and tabs. Deliberate compact only: auto-compact may be
+ * a small touch screen, where a tab keeps libadwaita's height (issue #606). */
+window.compact-manual tabbar tab {
     min-height: 24px;
     padding-top: 1px;
     padding-bottom: 1px;
@@ -874,18 +928,18 @@ window.compact tabbar tab {
     padding-right: 4px;
 }
 
-window.compact tabbar .start-action,
-window.compact tabbar .end-action {
+window.compact-manual tabbar .start-action,
+window.compact-manual tabbar .end-action {
     min-height: 24px;
     padding: 0 3px;
 }
 
-window.compact tabbar tabbox > tabboxchild {
+window.compact-manual tabbar tabbox > tabboxchild {
     min-height: 24px;
 }
 
 /* Tab bar — remove extra padding around the bar itself */
-window.compact tabbar {
+window.compact-manual tabbar {
     padding-top: 0;
     padding-bottom: 0;
 }
@@ -1061,8 +1115,8 @@ window.compact .monitoring-bar {
 }
 
 /* NOTE: Do NOT set `min-height` on `banner`. The FIVE AdwBanners
- * (config, sync, secret, touch, group-broadcast — all added as content
- * top-bars in window/mod.rs) are always present but collapsed (revealed =
+ * (config, sync, secret, touch, group-broadcast — all at the head of the
+ * content panel in window/construct.rs) are always present but collapsed (revealed =
  * false) by default. A `min-height` on the banner node forces GTK to allocate
  * that height even while the banner is hidden, producing a phantom band
  * (5 banners × 28px) below the header — which looks like a multiplied header.
@@ -1305,7 +1359,7 @@ window tabbar .box {
     background-color: transparent;
 }
 .sidebar-resize-handle:hover {
-    background-color: alpha(@borders, 0.8);
+    background-color: alpha(currentColor, 0.2);
 }
 
 /* FlowBoxes that only lay widgets out (the Welcome page, the New Connection
